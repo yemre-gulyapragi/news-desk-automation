@@ -61,7 +61,7 @@ type TelegramResult = {
   };
 };
 
-async function telegramCall(token: string, method: string, body?: BodyInit, json = true) {
+export async function telegramCall(token: string, method: string, body?: BodyInit, json = true) {
   const response = await fetch(apiUrl(token, method), {
     method: body ? "POST" : "GET",
     headers: json && body ? { "Content-Type": "application/json" } : undefined,
@@ -373,6 +373,17 @@ export async function handleTelegramUpdate(
     return;
   }
 
+  if ((startText === "/bulten" || startText.startsWith("/bulten ")) && update.message?.chat?.id != null) {
+    const chatId = String(update.message.chat.id);
+    if (workspace.telegramChatId && chatId !== workspace.telegramChatId) {
+      await sendTelegramText(token, chatId, "Bu sohbet yetkili değil.");
+      return;
+    }
+    const { resendTodayBulletin } = await import("@/lib/bulletin/pipeline");
+    await resendTodayBulletin(workspace);
+    return;
+  }
+
   const query = update.callback_query;
   if (!query?.id || !query.data || query.message?.chat?.id == null) return;
 
@@ -383,6 +394,11 @@ export async function handleTelegramUpdate(
   }
 
   const [action, draftId, channelCode] = query.data.split(":");
+  if (draftId && (action === "bo" || action === "bn" || action === "br")) {
+    const { handleBulletinTelegramAction } = await import("@/lib/bulletin/pipeline");
+    await handleBulletinTelegramAction(workspace, action, draftId, query);
+    return;
+  }
   if (!draftId || (action !== "ok" && action !== "no" && action !== "ch" && action !== "hy")) {
     await telegramCall(token, "answerCallbackQuery", JSON.stringify({ callback_query_id: query.id, text: "Geçersiz" }));
     return;

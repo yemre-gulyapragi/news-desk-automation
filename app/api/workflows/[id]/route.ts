@@ -7,6 +7,46 @@ import { getWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
 
+type BulletinFields = {
+  bulletinEnabled: boolean;
+  bulletinTime: string;
+  bulletinPrepareMinutes: number;
+  bulletinFallbackMinutes: number;
+  bulletinAutoPublish: boolean;
+  bulletinNewsCount: number;
+  bulletinDurationSec: number;
+  anchorPrimaryName: string;
+  anchorSecondaryName: string;
+  kaggleJobToken: string;
+};
+
+function bulletinFields(workspace: BulletinFields) {
+  return {
+    bulletinEnabled: workspace.bulletinEnabled,
+    bulletinTime: workspace.bulletinTime,
+    bulletinPrepareMinutes: workspace.bulletinPrepareMinutes,
+    bulletinFallbackMinutes: workspace.bulletinFallbackMinutes,
+    bulletinAutoPublish: workspace.bulletinAutoPublish,
+    bulletinNewsCount: workspace.bulletinNewsCount,
+    bulletinDurationSec: workspace.bulletinDurationSec,
+    anchorPrimaryName: workspace.anchorPrimaryName,
+    anchorSecondaryName: workspace.anchorSecondaryName,
+    kaggleJobToken: workspace.kaggleJobToken ? "••••••••" : "",
+    hasKaggleJobToken: Boolean(workspace.kaggleJobToken),
+  };
+}
+
+function clampInt(value: unknown, fallback: number, min: number, max: number) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function timeOrDefault(value: unknown, fallback: string) {
+  const text = String(value ?? "").trim();
+  return /^\d{1,2}:\d{2}$/.test(text) ? text.padStart(5, "0") : fallback;
+}
+
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const workspace = await getWorkspace(id);
@@ -39,6 +79,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     publishHours: workspace.publishHours,
     lastIngestAt: workspace.lastIngestAt,
     lastIngestSummary: workspace.lastIngestSummary,
+    ...bulletinFields(workspace),
   });
 }
 
@@ -71,6 +112,19 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       topics: String(body.topics ?? workspace.topics),
       qualityThreshold: String(body.qualityThreshold ?? workspace.qualityThreshold),
       publishHours: String(body.publishHours ?? workspace.publishHours),
+      bulletinEnabled:
+        typeof body.bulletinEnabled === "boolean" ? body.bulletinEnabled : workspace.bulletinEnabled,
+      bulletinTime: timeOrDefault(body.bulletinTime, workspace.bulletinTime),
+      bulletinPrepareMinutes: clampInt(body.bulletinPrepareMinutes, workspace.bulletinPrepareMinutes, 10, 600),
+      bulletinFallbackMinutes: clampInt(body.bulletinFallbackMinutes, workspace.bulletinFallbackMinutes, 5, 300),
+      bulletinAutoPublish:
+        typeof body.bulletinAutoPublish === "boolean" ? body.bulletinAutoPublish : workspace.bulletinAutoPublish,
+      bulletinNewsCount: clampInt(body.bulletinNewsCount, workspace.bulletinNewsCount, 3, 8),
+      bulletinDurationSec: clampInt(body.bulletinDurationSec, workspace.bulletinDurationSec, 30, 90),
+      anchorPrimaryName: String(body.anchorPrimaryName ?? workspace.anchorPrimaryName),
+      anchorSecondaryName: String(body.anchorSecondaryName ?? workspace.anchorSecondaryName),
+      kaggleJobToken:
+        body.kaggleJobToken && body.kaggleJobToken !== "••••••••" ? String(body.kaggleJobToken) : workspace.kaggleJobToken,
     },
   });
   let siteError = "";
@@ -114,6 +168,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     publishHours: updated.publishHours,
     lastIngestAt: updated.lastIngestAt,
     lastIngestSummary: updated.lastIngestSummary,
+    ...bulletinFields(updated),
     telegramError,
     siteError,
   });

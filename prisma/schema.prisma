@@ -24,6 +24,16 @@ model Workspace {
   publishHours      String    @default("08:00-22:00")
   lastIngestAt      DateTime?
   lastIngestSummary String    @default("")
+  bulletinEnabled         Boolean @default(false)
+  bulletinTime            String  @default("19:00")
+  bulletinPrepareMinutes  Int     @default(75)
+  bulletinFallbackMinutes Int     @default(30)
+  bulletinAutoPublish     Boolean @default(false)
+  bulletinNewsCount       Int     @default(5)
+  bulletinDurationSec     Int     @default(45)
+  anchorPrimaryName       String  @default("")
+  anchorSecondaryName     String  @default("")
+  kaggleJobToken          String  @default("")
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
@@ -33,6 +43,38 @@ model Workspace {
   drafts       Draft[]
   aiProviders  AiProvider[]
   aiUsages     AiUsage[]
+  bulletins    Bulletin[]
+}
+
+model Bulletin {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  date              String
+  draftIds          String    @default("[]")
+  script            String    @default("{}")
+  scriptText        String    @default("")
+  ttsProvider       String    @default("")
+  voice             String    @default("")
+  audioPath         String    @default("")
+  wordTimings       String    @default("[]")
+  avatarProvider    String    @default("none")
+  avatarVideoPath   String    @default("")
+  finalVideoPath    String    @default("")
+  status            String    @default("selecting")
+  error             String    @default("")
+  log               String    @default("[]")
+  telegramMessageId String    @default("")
+  instagramPostId   String    @default("")
+  instagramStoryId  String    @default("")
+  facebookPostId    String    @default("")
+  scheduledFor      DateTime?
+  reminderSentAt    DateTime?
+  publishedAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([workspaceId, date])
 }
 
 model DestinationAccount {

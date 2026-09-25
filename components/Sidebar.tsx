@@ -11,6 +11,7 @@ export function Sidebar({ workspaceId, name }: { workspaceId: string; name: stri
     { href: `${base}/sources`, label: "Bilgi hesapları" },
     { href: `${base}/ai`, label: "Yapay zeka API" },
     { href: `${base}/ready`, label: "Sitede / hazır" },
+    { href: `${base}/bulten`, label: "Bülten" },
     { href: `${base}/accounts`, label: "Paylaşım hesapları" },
   ];
 

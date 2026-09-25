@@ -58,7 +58,7 @@ function xText(draft: Draft, link: string) {
   return withLink.slice(0, 280);
 }
 
-function publicOrigin() {
+export function publicOrigin() {
   return (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/$/, "");
 }
 
@@ -187,7 +187,7 @@ async function facebookPhotoUrl(photoOrPostId: string, token: string) {
   return info.url;
 }
 
-async function hostJpegOnFacebook(pageId: string, token: string, jpeg: Buffer) {
+export async function hostJpegOnFacebook(pageId: string, token: string, jpeg: Buffer) {
   const form = new FormData();
   form.append("source", new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "cover.jpg");
   form.append("published", "false");
@@ -293,7 +293,7 @@ function reelVideoUrls(videoAsset: { id: string; path: string; remoteUrl?: strin
   return [...new Set([remote, hosted].filter((url) => /^https:\/\//i.test(url) && !/localhost|127\.0\.0\.1/i.test(url)))];
 }
 
-async function postInstagramReel(
+export async function postInstagramReel(
   igUserId: string,
   token: string,
   videoAsset: { id: string; path: string; remoteUrl?: string | null },
@@ -409,7 +409,7 @@ async function createStoryContainer(igUserId: string, token: string, fields: Rec
   };
 }
 
-async function postInstagramStory(
+export async function postInstagramStory(
   igUserId: string,
   token: string,
   input: {
@@ -516,7 +516,7 @@ async function postInstagramStory(
   return { ok: false as const, error: lastError };
 }
 
-async function postFacebookVideo(
+export async function postFacebookVideo(
   pageId: string,
   token: string,
   message: string,
@@ -765,7 +765,7 @@ async function postX(secrets: Record<string, string>, text: string, mediaId?: st
   return { ok: true as const, id };
 }
 
-async function syncMetaAccounts(workspaceId: string) {
+export async function syncMetaAccounts(workspaceId: string) {
   const accounts = await prisma.destinationAccount.findMany({
     where: { workspaceId, platform: { in: ["facebook", "instagram"] } },
   });

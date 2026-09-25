@@ -1,0 +1,229 @@
+import OpenAI from "openai";
+import type { Workspace } from "@prisma/client";
+import type { BulletinDraft } from "@/lib/bulletin/select";
+import { turkishLongDate } from "@/lib/bulletin/time";
+import { siteHost, withIdentityDefaults } from "@/lib/prompt";
+import { recordUsage, tokenCost } from "@/lib/usage";
+import type { AiRuntime } from "@/lib/workspace";
+
+export type BulletinScriptItem = {
+  draftId: string;
+  headline: string;
+  line1: string;
+  line2: string;
+};
+
+export type BulletinScript = {
+  intro: string;
+  items: BulletinScriptItem[];
+  outro: string;
+};
+
+export type ScriptSegment = {
+  kind: "intro" | "item" | "outro";
+  index: number;
+  draftId: string;
+  text: string;
+};
+
+const MAX_WORDS_PER_ITEM = 18;
+
+export function wordCount(text: string) {
+  return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+function brandName(workspace: Workspace) {
+  return withIdentityDefaults(workspace).brand;
+}
+
+export function bulletinIntro(workspace: Workspace, date: string) {
+  return `İyi akşamlar, ${brandName(workspace)} akşam bülteni, ${turkishLongDate(date)}.`;
+}
+
+export function bulletinOutro(workspace: Workspace) {
+  const host = siteHost(workspace.siteUrl || "");
+  return host ? `Detaylar ${host} sitesinde, iyi akşamlar.` : "Detaylar sitemizde, iyi akşamlar.";
+}
+
+function firstSentence(text: string) {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const match = /^(.+?[.!?])(\s|$)/.exec(clean);
+  return (match ? match[1] : clean).trim();
+}
+
+function clampWords(text: string, max: number) {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= max) return words.join(" ");
+  return `${words.slice(0, max).join(" ").replace(/[,;:]$/, "")}.`;
+}
+
+function trimDangling(text: string) {
+  return text.replace(/\s*[-–—:;,|]+\s*$/g, "").trim();
+}
+
+function shortHeadline(title: string) {
+  return trimDangling(clampWords(trimDangling(title.replace(/\s+/g, " ")), 8).replace(/\.$/, ""));
+}
+
+function ensureSentence(text: string) {
+  const clean = text.replace(/\s+/g, " ").trim().replace(/\s*[-–—:;,|]+\s*\.?$/, "");
+  if (!clean) return "";
+  return /[.!?…]$/.test(clean) ? clean : `${clean}.`;
+}
+
+export function fallbackItem(draft: BulletinDraft): BulletinScriptItem {
+  const line1 = ensureSentence(trimDangling(clampWords(trimDangling(draft.title), 9).replace(/\.$/, "")));
+  const remaining = Math.max(6, MAX_WORDS_PER_ITEM - wordCount(line1));
+  const detail = firstSentence(draft.summary || draft.body || "");
+  const line2 = ensureSentence(clampWords(detail, remaining));
+  return { draftId: draft.id, headline: shortHeadline(draft.title), line1, line2 };
+}
+
+export function normalizeItem(draft: BulletinDraft, item: Partial<BulletinScriptItem> | undefined): BulletinScriptItem {
+  const fallback = fallbackItem(draft);
+  let line1 = ensureSentence(String(item?.line1 || "")) || fallback.line1;
+  let line2 = ensureSentence(String(item?.line2 || "")) || fallback.line2;
+  if (wordCount(line1) + wordCount(line2) > MAX_WORDS_PER_ITEM + 4) {
+    line1 = ensureSentence(clampWords(line1, 10));
+    line2 = ensureSentence(clampWords(line2, Math.max(5, MAX_WORDS_PER_ITEM + 2 - wordCount(line1))));
+  }
+  const headline = trimDangling(String(item?.headline || "")) || fallback.headline;
+  return { draftId: draft.id, headline: trimDangling(clampWords(headline, 9).replace(/\.$/, "")), line1, line2 };
+}
+
+export function scriptSegments(script: BulletinScript): ScriptSegment[] {
+  return [
+    { kind: "intro", index: -1, draftId: "", text: script.intro },
+    ...script.items.map((item, index) => ({
+      kind: "item" as const,
+      index,
+      draftId: item.draftId,
+      text: `${item.line1} ${item.line2}`.replace(/\s+/g, " ").trim(),
+    })),
+    { kind: "outro", index: -1, draftId: "", text: script.outro },
+  ];
+}
+
+export function scriptToText(script: BulletinScript) {
+  return scriptSegments(script)
+    .map((segment) => segment.text)
+    .join("\n");
+}
+
+export function parseScript(raw: string): BulletinScript | null {
+  try {
+    const data = JSON.parse(raw || "{}") as Partial<BulletinScript>;
+    if (!data || !Array.isArray(data.items)) return null;
+    return {
+      intro: String(data.intro || ""),
+      outro: String(data.outro || ""),
+      items: data.items.map((item) => ({
+        draftId: String(item?.draftId || ""),
+        headline: String(item?.headline || ""),
+        line1: String(item?.line1 || ""),
+        line2: String(item?.line2 || ""),
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function systemPrompt(workspace: Workspace, durationSec: number) {
+  const brand = brandName(workspace);
+  return `Sen ${brand} akşam video bülteninin metin yazarısın. Bülten ${durationSec} saniyelik dikey videodur; her haber yaklaşık 7 saniye seslendirilir.
+
+Kesin kurallar:
+1. Her haber için tam iki kısa cümle yaz: line1 manşet cümlesi, line2 tek çarpıcı detay (rakam, isim, yer). İkisi toplam 14-18 kelime.
+2. Konuşma dili, sade, net; spiker sesli okur. Kısaltma, parantez, tırnak, emoji, link yok.
+3. Sayıları rakamla yaz (35 milyon, 12 kişi). Yabancı kelime yerine Türkçesini kullan.
+4. headline: ekranda görünecek manşet, en fazla 8 kelime, nokta yok.
+5. Uydurma, yorum, abartı yok; yalnızca verilen haberdeki bilgi.
+6. draftId değerini aynen koru, sırayı değiştirme, haber ekleme/çıkarma yapma.
+7. Cevabın yalnızca tek JSON nesnesi.
+
+JSON:
+{"items":[{"draftId":"","headline":"","line1":"","line2":""}]}`;
+}
+
+function userPrompt(drafts: BulletinDraft[]) {
+  return drafts
+    .map(
+      (draft, index) =>
+        `HABER ${index + 1}\ndraftId: ${draft.id}\nBaşlık: ${draft.title}\nSpot: ${draft.summary}\nMetin: ${(draft.body || "").replace(/\s+/g, " ").slice(0, 900)}`,
+    )
+    .join("\n\n");
+}
+
+export async function buildBulletinScript(input: {
+  workspace: Workspace;
+  drafts: BulletinDraft[];
+  runtime: AiRuntime;
+  date: string;
+}): Promise<{ script: BulletinScript; provider: "ai" | "fallback"; warning: string }> {
+  const intro = bulletinIntro(input.workspace, input.date);
+  const outro = bulletinOutro(input.workspace);
+  const fallback: BulletinScript = { intro, items: input.drafts.map(fallbackItem), outro };
+
+  if (!input.runtime.openaiApiKey.trim()) {
+    return { script: fallback, provider: "fallback", warning: "Yapay zeka anahtarı yok; metin başlık ve spottan üretildi." };
+  }
+
+  const client = new OpenAI({
+    apiKey: input.runtime.openaiApiKey,
+    ...(input.runtime.openaiBaseUrl.trim() ? { baseURL: input.runtime.openaiBaseUrl.trim() } : {}),
+  });
+  const model = input.runtime.openaiModel || "gpt-4o-mini";
+  const messages = [
+    { role: "system" as const, content: systemPrompt(input.workspace, input.workspace.bulletinDurationSec || 45) },
+    { role: "user" as const, content: userPrompt(input.drafts) },
+  ];
+
+  let completion;
+  try {
+    try {
+      completion = await client.chat.completions.create({
+        model,
+        temperature: 0.3,
+        response_format: { type: "json_object" },
+        messages,
+      });
+    } catch {
+      completion = await client.chat.completions.create({ model, temperature: 0.3, messages });
+    }
+  } catch (error) {
+    return {
+      script: fallback,
+      provider: "fallback",
+      warning: `Yapay zeka metni alınamadı (${error instanceof Error ? error.message : "hata"}); yedek metin kullanıldı.`,
+    };
+  }
+
+  const usage = completion.usage;
+  if (usage && input.runtime.providerId) {
+    await recordUsage({
+      workspaceId: input.runtime.workspaceId,
+      providerId: input.runtime.providerId,
+      kind: "bulletin",
+      model,
+      inputTokens: usage.prompt_tokens || 0,
+      outputTokens: usage.completion_tokens || 0,
+      costUsd: tokenCost(
+        usage.prompt_tokens || 0,
+        usage.completion_tokens || 0,
+        input.runtime.inputUsdPer1M,
+        input.runtime.outputUsdPer1M,
+      ),
+    }).catch(() => undefined);
+  }
+
+  const parsed = parseScript(completion.choices[0]?.message?.content || "{}");
+  if (!parsed) {
+    return { script: fallback, provider: "fallback", warning: "Yapay zeka çıktısı okunamadı; yedek metin kullanıldı." };
+  }
+  const items = input.drafts.map((draft, index) => {
+    const match = parsed.items.find((item) => item.draftId === draft.id) || parsed.items[index];
+    return normalizeItem(draft, match);
+  });
+  return { script: { intro, items, outro }, provider: "ai", warning: "" };
+}

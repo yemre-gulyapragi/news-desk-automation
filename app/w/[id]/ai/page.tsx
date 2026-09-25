@@ -58,6 +58,15 @@ export default function AiPage() {
   const [topics, setTopics] = useState("");
   const [qualityThreshold, setQualityThreshold] = useState("dengeli");
   const [publishHours, setPublishHours] = useState("08:00-22:00");
+  const [bulletinEnabled, setBulletinEnabled] = useState(false);
+  const [bulletinTime, setBulletinTime] = useState("19:00");
+  const [bulletinPrepareMinutes, setBulletinPrepareMinutes] = useState(75);
+  const [bulletinFallbackMinutes, setBulletinFallbackMinutes] = useState(30);
+  const [bulletinAutoPublish, setBulletinAutoPublish] = useState(false);
+  const [bulletinNewsCount, setBulletinNewsCount] = useState(5);
+  const [bulletinDurationSec, setBulletinDurationSec] = useState(45);
+  const [anchorPrimaryName, setAnchorPrimaryName] = useState("");
+  const [anchorSecondaryName, setAnchorSecondaryName] = useState("");
 
   async function load() {
     const [aiResponse, identityResponse, settingsResponse] = await Promise.all([
@@ -86,6 +95,15 @@ export default function AiPage() {
     setTopics(identity.topics || "");
     setQualityThreshold(identity.qualityThreshold || "dengeli");
     setPublishHours(identity.publishHours || "08:00-22:00");
+    setBulletinEnabled(Boolean(identity.bulletinEnabled));
+    setBulletinTime(identity.bulletinTime || "19:00");
+    setBulletinPrepareMinutes(identity.bulletinPrepareMinutes || 75);
+    setBulletinFallbackMinutes(identity.bulletinFallbackMinutes || 30);
+    setBulletinAutoPublish(Boolean(identity.bulletinAutoPublish));
+    setBulletinNewsCount(identity.bulletinNewsCount || 5);
+    setBulletinDurationSec(identity.bulletinDurationSec || 45);
+    setAnchorPrimaryName(identity.anchorPrimaryName || "");
+    setAnchorSecondaryName(identity.anchorSecondaryName || "");
     const settings = await settingsResponse.json();
     setIngestIntervalMin(settings.ingestIntervalMin || 60);
   }
@@ -112,6 +130,15 @@ export default function AiPage() {
         topics,
         qualityThreshold,
         publishHours,
+        bulletinEnabled,
+        bulletinTime,
+        bulletinPrepareMinutes,
+        bulletinFallbackMinutes,
+        bulletinAutoPublish,
+        bulletinNewsCount,
+        bulletinDurationSec,
+        anchorPrimaryName,
+        anchorSecondaryName,
       }),
     });
     const saved = await response.json();
@@ -298,6 +325,91 @@ export default function AiPage() {
         </p>
         <button className="btn-accent btn" type="button" onClick={saveIdentity}>
           Site ve Telegram kaydet
+        </button>
+      </section>
+
+      <section className="card mb-8 grid gap-3 p-5">
+        <div>
+          <h3 className="font-medium">Akşam bülteni</h3>
+          <p className="mt-1 text-sm text-muted">
+            Günde bir kez, günün yayınlanmış haberlerinden 45 saniyelik dikey video bülten üretir. Hazırlık saatinde
+            haber seçilir, metin ve ses üretilir, video Telegram’a onaya düşer; yayın saatinde Reels + hikaye + Facebook’a
+            gider.
+          </p>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={bulletinEnabled} onChange={(e) => setBulletinEnabled(e.target.checked)} />
+          Bülten açık (cron her 5 dakikada bakar)
+        </label>
+        <div className="grid gap-3 md:grid-cols-3">
+          <label className="grid gap-1 text-sm">
+            Yayın saati (İstanbul)
+            <input className="field" value={bulletinTime} onChange={(e) => setBulletinTime(e.target.value)} placeholder="19:00" />
+          </label>
+          <label className="grid gap-1 text-sm">
+            Hazırlığa kaç dk önce başlansın
+            <input
+              className="field"
+              type="number"
+              min={10}
+              max={600}
+              value={bulletinPrepareMinutes}
+              onChange={(e) => setBulletinPrepareMinutes(Number(e.target.value) || 75)}
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            Yedek spikere geçiş (dk, Faz 3)
+            <input
+              className="field"
+              type="number"
+              min={5}
+              max={300}
+              value={bulletinFallbackMinutes}
+              onChange={(e) => setBulletinFallbackMinutes(Number(e.target.value) || 30)}
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            Haber sayısı
+            <input
+              className="field"
+              type="number"
+              min={3}
+              max={8}
+              value={bulletinNewsCount}
+              onChange={(e) => setBulletinNewsCount(Number(e.target.value) || 5)}
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            Hedef süre (sn)
+            <input
+              className="field"
+              type="number"
+              min={30}
+              max={90}
+              value={bulletinDurationSec}
+              onChange={(e) => setBulletinDurationSec(Number(e.target.value) || 45)}
+            />
+          </label>
+          <label className="flex items-end gap-2 pb-2 text-sm">
+            <input type="checkbox" checked={bulletinAutoPublish} onChange={(e) => setBulletinAutoPublish(e.target.checked)} />
+            Onay bekleme, saatinde otomatik yayınla
+          </label>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="grid gap-1 text-sm">
+            Ana spiker adı (Faz 3)
+            <input className="field" value={anchorPrimaryName} onChange={(e) => setAnchorPrimaryName(e.target.value)} placeholder="Kadın spiker" />
+          </label>
+          <label className="grid gap-1 text-sm">
+            Yedek spiker adı (Faz 2)
+            <input className="field" value={anchorSecondaryName} onChange={(e) => setAnchorSecondaryName(e.target.value)} placeholder="Erkek spiker" />
+          </label>
+        </div>
+        <p className="text-xs text-muted">
+          Ses: Edge TTS (tr-TR-EmelNeural, +%10), yedek Piper. Spiker bu fazda yok; giriş ve kapanışta marka kartı görünür.
+        </p>
+        <button className="btn-accent btn" type="button" onClick={saveIdentity}>
+          Bülten ayarlarını kaydet
         </button>
       </section>
 

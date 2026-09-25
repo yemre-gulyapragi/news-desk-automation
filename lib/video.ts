@@ -49,7 +49,7 @@ async function walkFind(root: string, names: string[], depth = 0): Promise<strin
   return "";
 }
 
-async function resolveBinary(names: string[], extraDirs: string[] = []) {
+export async function resolveBinary(names: string[], extraDirs: string[] = []) {
   const pathDirs = (process.env.PATH || process.env.Path || "").split(path.delimiter).filter(Boolean);
   const dirs = [
     ...extraDirs,
@@ -57,6 +57,8 @@ async function resolveBinary(names: string[], extraDirs: string[] = []) {
     path.join(process.env.LOCALAPPDATA || "", "Microsoft", "WinGet", "Packages"),
     path.join(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python312", "Scripts"),
     path.join(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python311", "Scripts"),
+    path.join(os.homedir(), ".local", "bin"),
+    "/usr/local/bin",
     "C:\\ffmpeg\\bin",
   ];
   for (const dir of dirs) {
@@ -73,9 +75,13 @@ async function resolveBinary(names: string[], extraDirs: string[] = []) {
   return names[0];
 }
 
-function run(cmd: string, args: string[], timeoutMs = 120000) {
+export function run(cmd: string, args: string[], timeoutMs = 120000, opts?: { cwd?: string; input?: string }) {
   return new Promise<string>((resolve, reject) => {
-    const child = spawn(cmd, args, { windowsHide: true });
+    const child = spawn(cmd, args, { windowsHide: true, cwd: opts?.cwd });
+    if (opts?.input !== undefined) {
+      child.stdin.on("error", () => undefined);
+      child.stdin.end(opts.input);
+    }
     let out = "";
     let err = "";
     const timer = setTimeout(() => {
@@ -176,14 +182,48 @@ export function absolutePublicFile(relPath: string) {
   return path.join(process.cwd(), "public", relPath.replace(/^\//, ""));
 }
 
-async function requireFfmpeg() {
+export async function requireFfmpeg() {
   if (!(await ffmpegAvailable()) || !ffmpegCmd || !ffprobeCmd) {
     throw new Error("ffmpeg/ffprobe bulunamadı");
   }
   return { ffmpeg: ffmpegCmd, ffprobe: ffprobeCmd };
 }
 
-async function probe(file: string) {
+/** transcodeToReel ile aynı Reels (1080x1920, h264/aac) kodek ayarları. */
+export const REEL_X264_ARGS = [
+  "-c:v",
+  "libx264",
+  "-profile:v",
+  "high",
+  "-level",
+  "4.1",
+  "-pix_fmt",
+  "yuv420p",
+  "-preset",
+  "veryfast",
+  "-crf",
+  "23",
+  "-g",
+  "60",
+  "-keyint_min",
+  "30",
+  "-sc_threshold",
+  "0",
+  "-bf",
+  "2",
+  "-movflags",
+  "+faststart",
+  "-c:a",
+  "aac",
+  "-b:a",
+  "128k",
+  "-ac",
+  "2",
+  "-ar",
+  "48000",
+];
+
+export async function probe(file: string) {
   const { ffprobe } = await requireFfmpeg();
   const json = await run(ffprobe, [
     "-v",
