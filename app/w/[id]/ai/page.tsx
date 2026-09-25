@@ -1,0 +1,443 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import { PageHeader } from "@/components/PageHeader";
+
+type Provider = {
+  id: string;
+  label: string;
+  kind: string;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  inputUsdPer1M: number;
+  outputUsdPer1M: number;
+  imageUsd: number;
+  hasKey: boolean;
+};
+
+type Usage = {
+  id: string;
+  kind: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  createdAt: string;
+};
+
+function money(value: number) {
+  return `$${value.toFixed(4)}`;
+}
+
+export default function AiPage() {
+  const { id } = useParams<{ id: string }>();
+  const [providers, setProviders] = useState<Provider[]>([]);
+  const [usages, setUsages] = useState<Usage[]>([]);
+  const [totalUsd, setTotalUsd] = useState(0);
+  const [monthUsd, setMonthUsd] = useState(0);
+  const [label, setLabel] = useState("OpenAI");
+  const [apiKey, setApiKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
+  const [model, setModel] = useState("gpt-4o-mini");
+  const [message, setMessage] = useState("");
+  const [brand, setBrand] = useState("");
+  const [name, setName] = useState("");
+  const [tone, setTone] = useState("habercilik");
+  const [audience, setAudience] = useState("");
+  const [contentFocus, setContentFocus] = useState("");
+  const [bannedTopics, setBannedTopics] = useState("");
+  const [siteUrl, setSiteUrl] = useState("");
+  const [siteToken, setSiteToken] = useState("");
+  const [telegramBotToken, setTelegramBotToken] = useState("");
+  const [telegramChatId, setTelegramChatId] = useState("");
+  const [telegramUsername, setTelegramUsername] = useState("");
+  const [hasTelegram, setHasTelegram] = useState(false);
+  const [ingestIntervalMin, setIngestIntervalMin] = useState(60);
+  const [topics, setTopics] = useState("");
+  const [qualityThreshold, setQualityThreshold] = useState("dengeli");
+  const [publishHours, setPublishHours] = useState("08:00-22:00");
+
+  async function load() {
+    const [aiResponse, identityResponse, settingsResponse] = await Promise.all([
+      fetch(`/api/ai?workspaceId=${id}`, { cache: "no-store" }),
+      fetch(`/api/workflows/${id}`, { cache: "no-store" }),
+      fetch("/api/settings", { cache: "no-store" }),
+    ]);
+    const data = await aiResponse.json();
+    const identity = await identityResponse.json();
+    setProviders(data.providers || []);
+    setUsages(data.usages || []);
+    setTotalUsd(data.totalUsd || 0);
+    setMonthUsd(data.monthUsd || 0);
+    setBrand(identity.brand || "");
+    setName(identity.name || "");
+    setTone(identity.tone || "habercilik");
+    setAudience(identity.audience || "");
+    setContentFocus(identity.contentFocus || "");
+    setBannedTopics(identity.bannedTopics || "");
+    setSiteUrl(identity.siteUrl || "");
+    setSiteToken(identity.siteToken || "");
+    setTelegramBotToken(identity.telegramBotToken || "");
+    setTelegramChatId(identity.telegramChatId || "");
+    setTelegramUsername(identity.telegramUsername || "");
+    setHasTelegram(Boolean(identity.hasTelegram));
+    setTopics(identity.topics || "");
+    setQualityThreshold(identity.qualityThreshold || "dengeli");
+    setPublishHours(identity.publishHours || "08:00-22:00");
+    const settings = await settingsResponse.json();
+    setIngestIntervalMin(settings.ingestIntervalMin || 60);
+  }
+
+  useEffect(() => {
+    load();
+  }, [id]);
+
+  async function saveIdentity() {
+    const response = await fetch(`/api/workflows/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        brand,
+        tone,
+        audience,
+        contentFocus,
+        bannedTopics,
+        siteUrl,
+        siteToken,
+        telegramBotToken,
+        telegramChatId,
+        topics,
+        qualityThreshold,
+        publishHours,
+      }),
+    });
+    const saved = await response.json();
+    await fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ingestIntervalMin }),
+    });
+    if (saved.telegramChatId) setTelegramChatId(saved.telegramChatId);
+    if (saved.telegramUsername) setTelegramUsername(saved.telegramUsername);
+    if (typeof saved.hasTelegram === "boolean") setHasTelegram(saved.hasTelegram);
+    if (saved.telegramError) setMessage(`Kaydedildi ama Telegram: ${saved.telegramError}`);
+    else if (saved.siteError) setMessage(`Kaydedildi ama site: ${saved.siteError}`);
+    else if (saved.hasTelegram) setMessage("Kaydedildi. Telegram onay açık; Onayla deyince site ve sosyal gider.");
+    else if (saved.telegramUsername) setMessage(`Kaydedildi. Telegram’da @${saved.telegramUsername} bota /start yaz.`);
+    else if (telegramBotToken) setMessage("Kaydedildi. Şimdi bota Telegram’dan /start yaz.");
+    else setMessage("Kaydedildi. Onaylanan haberler site ve bağlı sosyal hesaplara gider.");
+  }
+
+  async function add(event: React.FormEvent) {
+    event.preventDefault();
+    await fetch("/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceId: id, label, apiKey, baseUrl, model }),
+    });
+    setApiKey("");
+    setMessage("API bağlandı");
+    load();
+  }
+
+  async function save(provider: Provider) {
+    await fetch("/api/ai", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(provider),
+    });
+    setMessage("Güncellendi");
+    load();
+  }
+
+  async function remove(providerId: string) {
+    await fetch(`/api/ai/${providerId}`, { method: "DELETE" });
+    load();
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Yapay zeka API"
+        description="Kimliği bir kez doldur. Asıl yazım kuralları sistemde sabit; sen prompt yazmazsın."
+      />
+
+      <section className="card mb-8 grid gap-3 p-5">
+        <div>
+          <h3 className="font-medium">Yayın kimliği</h3>
+          <p className="mt-1 text-sm text-muted">
+            Yapay zeka her haberde bunları okur. Boş bırakırsan hazır varsayılanlar kullanılır.
+          </p>
+        </div>
+        <label className="grid gap-1 text-sm">
+          İş akışı adı
+          <input className="field" value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Bu hesap kim?
+          <input className="field" value={brand} onChange={(e) => setBrand(e.target.value)} />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Üslup
+          <select className="field" value={tone} onChange={(e) => setTone(e.target.value)}>
+            <option value="habercilik">Habercilik</option>
+            <option value="samimi">Samimi</option>
+            <option value="resmi">Resmi</option>
+            <option value="uzman">Uzman</option>
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm">
+          Kime yazıyor?
+          <textarea className="field min-h-20" value={audience} onChange={(e) => setAudience(e.target.value)} />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Ne paylaşır?
+          <textarea className="field min-h-20" value={contentFocus} onChange={(e) => setContentFocus(e.target.value)} />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Asla yapma
+          <textarea className="field min-h-20" value={bannedTopics} onChange={(e) => setBannedTopics(e.target.value)} />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Öncelikli konular
+          <textarea
+            className="field min-h-20"
+            value={topics}
+            onChange={(e) => setTopics(e.target.value)}
+            placeholder="Urfa, asayiş, eğitim, Şanlıurfaspor"
+          />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Kalite eşiği
+          <select className="field" value={qualityThreshold} onChange={(e) => setQualityThreshold(e.target.value)}>
+            <option value="genis">Geniş — daha çok taslak</option>
+            <option value="dengeli">Dengeli</option>
+            <option value="siki">Sıkı — az ve seçici</option>
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm">
+          Yayın saati
+          <input
+            className="field"
+            value={publishHours}
+            onChange={(e) => setPublishHours(e.target.value)}
+            placeholder="08:00-22:00"
+          />
+        </label>
+        <button className="btn-accent btn" type="button" onClick={saveIdentity}>
+          Kimliği kaydet
+        </button>
+      </section>
+
+      <section className="card mb-8 grid gap-3 p-5">
+        <div>
+          <h3 className="font-medium">Haber sitesi</h3>
+          <p className="mt-1 text-sm text-muted">
+            Onaylanan haber buraya basılır. Sitedeki .env içindeki OTOMASYON_ANAHTARI ile aynı anahtarı yaz. Domain değiştiyse yeni adresi kaydet.
+          </p>
+        </div>
+        <label className="grid gap-1 text-sm">
+          Site adresi
+          <input
+            className="field"
+            value={siteUrl}
+            onChange={(e) => setSiteUrl(e.target.value)}
+            placeholder="https://ornek-haber-sitesi.com"
+          />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Site otomasyon anahtarı
+          <input
+            className="field"
+            type="password"
+            value={siteToken}
+            onChange={(e) => setSiteToken(e.target.value)}
+            placeholder="Sitedeki OTOMASYON_ANAHTARI"
+          />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Otomatik çekim aralığı (dakika)
+          <input
+            className="field"
+            type="number"
+            min={15}
+            max={1440}
+            value={ingestIntervalMin}
+            onChange={(e) => setIngestIntervalMin(Number(e.target.value) || 60)}
+          />
+        </label>
+        <p className="text-xs text-muted">Onaylayınca site hemen gider. Facebook/Instagram sıraya girer; her 30 dakikada biri paylaşılır.</p>
+        <label className="grid gap-1 text-sm">
+          Telegram bot token
+          <input
+            className="field"
+            type="password"
+            value={telegramBotToken}
+            onChange={(e) => setTelegramBotToken(e.target.value)}
+            placeholder="BotFather’dan @BotFather → /newbot"
+          />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Telegram chat id (otomatik, /start yeter)
+          <input
+            className="field"
+            value={telegramChatId}
+            onChange={(e) => setTelegramChatId(e.target.value)}
+            placeholder="Bota /start yazınca dolar"
+          />
+        </label>
+        <p className="text-xs text-muted">
+          {hasTelegram
+            ? `Bağlı${telegramUsername ? `: @${telegramUsername}` : ""}. Yeni taslaklar Onayla / Reddet diye gelecek. /bekleyen yazınca kuyruk yeniden gelir.`
+            : telegramUsername
+              ? `Token doğru. Telegram’da @${telegramUsername} bota /start yaz, sohbet bağlansın.`
+              : "1) Telegram’da @BotFather → /newbot  2) Token’ı kaydet  3) Bota /start yaz. Taslaklar Onayla / Reddet diye gelir."}
+        </p>
+        <button className="btn-accent btn" type="button" onClick={saveIdentity}>
+          Site ve Telegram kaydet
+        </button>
+      </section>
+
+      <div className="mb-6 grid gap-3 md:grid-cols-2">
+        <div className="card p-5">
+          <p className="text-xs uppercase tracking-wide text-muted">Bu ay</p>
+          <p className="mt-1 text-2xl font-semibold">{money(monthUsd)}</p>
+        </div>
+        <div className="card p-5">
+          <p className="text-xs uppercase tracking-wide text-muted">Toplam</p>
+          <p className="mt-1 text-2xl font-semibold">{money(totalUsd)}</p>
+        </div>
+      </div>
+      {message ? <p className={`mb-4 text-sm ${/ama |hata|ulaşılamadı/i.test(message) ? "text-danger" : "text-ok"}`}>{message}</p> : null}
+
+      <form className="card mb-8 grid gap-3 p-5" onSubmit={add}>
+        <input className="field" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ad" />
+        <input className="field" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API anahtarı" required />
+        <input className="field" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+        <input className="field" value={model} onChange={(e) => setModel(e.target.value)} />
+        <button className="btn-accent btn" type="submit">
+          API bağla
+        </button>
+      </form>
+
+      <div className="space-y-4">
+        {providers.map((provider) => (
+          <article key={provider.id} className="card grid gap-3 p-5">
+            <p className="text-sm text-muted">{provider.hasKey ? "Anahtar kayıtlı" : "Anahtar yok"}</p>
+            <input
+              className="field"
+              value={provider.label}
+              onChange={(e) =>
+                setProviders((current) =>
+                  current.map((item) => (item.id === provider.id ? { ...item, label: e.target.value } : item)),
+                )
+              }
+            />
+            <input
+              className="field"
+              type="password"
+              value={provider.apiKey}
+              onChange={(e) =>
+                setProviders((current) =>
+                  current.map((item) => (item.id === provider.id ? { ...item, apiKey: e.target.value } : item)),
+                )
+              }
+            />
+            <input
+              className="field"
+              value={provider.baseUrl}
+              onChange={(e) =>
+                setProviders((current) =>
+                  current.map((item) => (item.id === provider.id ? { ...item, baseUrl: e.target.value } : item)),
+                )
+              }
+            />
+            <input
+              className="field"
+              value={provider.model}
+              onChange={(e) =>
+                setProviders((current) =>
+                  current.map((item) => (item.id === provider.id ? { ...item, model: e.target.value } : item)),
+                )
+              }
+            />
+            <div className="grid gap-3 md:grid-cols-3">
+              <label className="grid gap-1 text-sm">
+                Girdi $ / 1M token
+                <input
+                  className="field"
+                  type="number"
+                  step="0.01"
+                  value={provider.inputUsdPer1M}
+                  onChange={(e) =>
+                    setProviders((current) =>
+                      current.map((item) =>
+                        item.id === provider.id ? { ...item, inputUsdPer1M: Number(e.target.value) } : item,
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Çıktı $ / 1M token
+                <input
+                  className="field"
+                  type="number"
+                  step="0.01"
+                  value={provider.outputUsdPer1M}
+                  onChange={(e) =>
+                    setProviders((current) =>
+                      current.map((item) =>
+                        item.id === provider.id ? { ...item, outputUsdPer1M: Number(e.target.value) } : item,
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Görsel $
+                <input
+                  className="field"
+                  type="number"
+                  step="0.01"
+                  value={provider.imageUsd}
+                  onChange={(e) =>
+                    setProviders((current) =>
+                      current.map((item) =>
+                        item.id === provider.id ? { ...item, imageUsd: Number(e.target.value) } : item,
+                      ),
+                    )
+                  }
+                />
+              </label>
+            </div>
+            <div className="flex gap-2">
+              <button className="btn" type="button" onClick={() => save(provider)}>
+                Kaydet
+              </button>
+              <button className="btn-danger btn" type="button" onClick={() => remove(provider.id)}>
+                Sil
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
+
+      <h3 className="mt-10 mb-3 text-sm uppercase tracking-wide text-muted">Son kullanımlar</h3>
+      <div className="space-y-2">
+        {usages.map((usage) => (
+          <div key={usage.id} className="card flex flex-wrap justify-between gap-2 px-4 py-3 text-sm">
+            <span>
+              {usage.kind} · {usage.model} · {usage.inputTokens + usage.outputTokens} token
+            </span>
+            <span className="text-accent">{money(usage.costUsd)}</span>
+          </div>
+        ))}
+        {usages.length === 0 ? <p className="text-sm text-muted">Henüz harcama yok.</p> : null}
+      </div>
+    </div>
+  );
+}

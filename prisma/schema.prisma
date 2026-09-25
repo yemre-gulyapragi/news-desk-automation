@@ -1,0 +1,165 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Workspace {
+  id               String   @id @default(cuid())
+  name             String
+  brand            String
+  tone             String   @default("habercilik")
+  topics           String   @default("")
+  bannedTopics     String   @default("")
+  audience         String   @default("")
+  contentFocus     String   @default("")
+  siteUrl          String   @default("")
+  siteToken        String   @default("")
+  telegramBotToken String   @default("")
+  telegramChatId   String   @default("")
+  qualityThreshold  String    @default("dengeli")
+  publishHours      String    @default("08:00-22:00")
+  lastIngestAt      DateTime?
+  lastIngestSummary String    @default("")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  destinations DestinationAccount[]
+  sources      Source[]
+  rawItems     RawItem[]
+  drafts       Draft[]
+  aiProviders  AiProvider[]
+  aiUsages     AiUsage[]
+}
+
+model DestinationAccount {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  platform    String
+  displayName String
+  handle      String    @default("")
+  secrets     String    @default("{}")
+  status      String    @default("disconnected")
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model Source {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  type        String
+  platform    String    @default("rss")
+  name        String
+  url         String
+  handle      String    @default("")
+  trust       String    @default("secondary")
+  createdAt   DateTime  @default(now())
+  rawItems    RawItem[]
+}
+
+model RawItem {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sourceId     String
+  source       Source    @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  title        String
+  content      String
+  url          String
+  publishedAt  DateTime?
+  qualityScore Int
+  dedupeKey    String    @unique
+  status       String    @default("ingested")
+  createdAt    DateTime  @default(now())
+  drafts       Draft[]
+}
+
+model Draft {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  rawItemId        String
+  rawItem          RawItem   @relation(fields: [rawItemId], references: [id], onDelete: Cascade)
+  title            String
+  summary          String
+  body             String
+  captionX         String
+  captionInstagram String
+  captionFacebook  String
+  sourceName       String
+  sourceUrl        String
+  sourceDate       String
+  personName       String    @default("")
+  topicHint        String    @default("")
+  status           String    @default("pending")
+  channels         String    @default("instagram,x,facebook")
+  rejectReason     String    @default("")
+  siteSlug         String    @default("")
+  siteError        String    @default("")
+  facebookPostId    String    @default("")
+  instagramPostId   String    @default("")
+  instagramStoryId  String    @default("")
+  xPostId           String    @default("")
+  socialError       String    @default("")
+  socialQueuedAt    DateTime?
+  socialPublishedAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  assets           DraftAsset[]
+}
+
+model DraftAsset {
+  id        String   @id @default(cuid())
+  draftId   String
+  draft     Draft    @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  path      String
+  kind      String
+  reason    String
+  remoteUrl String  @default("")
+  createdAt DateTime @default(now())
+}
+
+model Settings {
+  id                String @id @default("default")
+  openaiApiKey      String @default("")
+  openaiBaseUrl     String @default("https://api.openai.com/v1")
+  openaiModel       String @default("gpt-4o-mini")
+  ingestIntervalMin Int       @default(60)
+  lastIngestAt      DateTime?
+}
+
+model AiProvider {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  label          String
+  kind           String    @default("openai")
+  apiKey         String    @default("")
+  baseUrl        String    @default("https://api.openai.com/v1")
+  model          String    @default("gpt-4o-mini")
+  inputUsdPer1M  Float     @default(0.15)
+  outputUsdPer1M Float     @default(0.6)
+  imageUsd       Float     @default(0.04)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  usages         AiUsage[]
+}
+
+model AiUsage {
+  id           String      @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  providerId   String?
+  provider     AiProvider? @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  kind         String
+  model        String
+  inputTokens  Int         @default(0)
+  outputTokens Int         @default(0)
+  costUsd      Float       @default(0)
+  createdAt    DateTime    @default(now())
+}
