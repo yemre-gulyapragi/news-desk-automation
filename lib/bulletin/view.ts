@@ -48,6 +48,7 @@ export async function bulletinView(bulletin: Bulletin) {
     ttsProvider: bulletin.ttsProvider,
     voice: bulletin.voice,
     avatarProvider: bulletin.avatarProvider,
+    anchorVideoUrl: bulletin.avatarVideoPath || "",
     audioUrl: bulletin.audioPath ? `/api/bulletins/${bulletin.id}/audio` : "",
     videoUrl: bulletin.finalVideoPath ? `/api/bulletins/${bulletin.id}/video.mp4` : "",
     coverUrl: bulletin.finalVideoPath ? bulletinCoverPath(bulletin.id) : "",

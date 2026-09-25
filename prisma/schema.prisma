@@ -31,6 +31,7 @@ model Workspace {
   bulletinAutoPublish     Boolean @default(false)
   bulletinNewsCount       Int     @default(5)
   bulletinDurationSec     Int     @default(45)
+  bulletinAnchorMode      String  @default("auto")
   anchorPrimaryName       String  @default("")
   anchorSecondaryName     String  @default("")
   kaggleJobToken          String  @default("")

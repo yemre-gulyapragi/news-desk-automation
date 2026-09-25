@@ -43,6 +43,8 @@ export async function GET(request: Request) {
       bulletinAutoPublish: workspace.bulletinAutoPublish,
       bulletinNewsCount: workspace.bulletinNewsCount,
       bulletinDurationSec: workspace.bulletinDurationSec,
+      bulletinAnchorMode: workspace.bulletinAnchorMode,
+      anchorSecondaryName: workspace.anchorSecondaryName,
       hasTelegram: Boolean(workspace.telegramBotToken && workspace.telegramChatId),
     },
     bulletin: bulletin ? await bulletinView(bulletin) : null,
@@ -60,7 +62,8 @@ export async function POST(request: Request) {
   const action = String(body.action || "generate");
   if (action !== "generate") return NextResponse.json({ error: "Geçersiz işlem" }, { status: 400 });
   try {
-    const bulletin = await generateNow(workspaceId, body.date || istanbulDate());
+    // Üretim arka planda sürer (Wav2Lip dakikalar alabilir); panel durumu yenileyerek izler.
+    const bulletin = await generateNow(workspaceId, body.date || istanbulDate(), { background: true });
     return NextResponse.json(await bulletinView(bulletin));
   } catch (error) {
     return NextResponse.json(

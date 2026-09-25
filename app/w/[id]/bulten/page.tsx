@@ -33,7 +33,19 @@ type Settings = {
   bulletinAutoPublish: boolean;
   bulletinNewsCount: number;
   bulletinDurationSec: number;
+  bulletinAnchorMode: string;
+  anchorSecondaryName: string;
   hasTelegram: boolean;
+};
+
+type AnchorStatus = {
+  baseVideo: { exists: boolean; path: string; duration: number; width: number; height: number };
+  facesCached: boolean;
+  wav2lip: { ok: boolean; missing: string[]; dir: string; python: string; checkpoint: string };
+  preparing: boolean;
+  prepareError: string;
+  prepareInfo: string;
+  ready: boolean;
 };
 
 type Payload = {
@@ -50,6 +62,7 @@ const STEPS = [
   { id: "selecting", label: "Seçim" },
   { id: "scripted", label: "Metin" },
   { id: "voiced", label: "Ses" },
+  { id: "avatar_pending", label: "Spiker" },
   { id: "rendered", label: "Video" },
   { id: "awaiting_approval", label: "Onay" },
   { id: "published", label: "Yayın" },
@@ -61,6 +74,8 @@ const STATUS_LABELS: Record<string, string> = {
   selecting: "Haber seçiliyor",
   scripted: "Metin hazır",
   voiced: "Ses hazır",
+  avatar_pending: "Spiker render ediliyor",
+  avatar_ready: "Spiker hazır",
   rendered: "Video hazır",
   awaiting_approval: "Onay bekliyor",
   approved: "Onaylandı",
@@ -89,6 +104,18 @@ function time(value: string | Date | null | undefined) {
   return new Date(value).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Istanbul" });
 }
 
+function anchorText(provider: string, name: string) {
+  if (provider === "wav2lip") return `yedek erkek${name ? ` · ${name}` : ""} (Wav2Lip)`;
+  if (provider === "kaggle") return `ana${name ? ` · ${name}` : ""} (Kaggle)`;
+  return "yok (marka kartı)";
+}
+
+function voiceText(provider: string, voice: string) {
+  if (!provider) return "—";
+  if (provider === "piper") return `Piper · ${voice}`;
+  return `Edge · ${voice.replace(/^tr-TR-/, "").replace(/Neural$/, "")}`;
+}
+
 export default function BulletinPage() {
   const { id } = useParams<{ id: string }>();
   const searchParams = useSearchParams();
@@ -100,7 +127,16 @@ export default function BulletinPage() {
   const [items, setItems] = useState<ScriptItemEdit[]>([]);
   const [replacing, setReplacing] = useState<Record<string, string>>({});
   const [showLog, setShowLog] = useState(false);
+  const [anchor, setAnchor] = useState<AnchorStatus | null>(null);
+  const [anchorFile, setAnchorFile] = useState<File | null>(null);
+  const [anchorBusy, setAnchorBusy] = useState("");
+  const [anchorMessage, setAnchorMessage] = useState("");
   const editedRef = useRef(false);
+
+  const loadAnchor = useCallback(async () => {
+    const response = await fetch(`/api/bulletins/anchor?workspaceId=${id}`, { cache: "no-store" });
+    if (response.ok) setAnchor((await response.json()) as AnchorStatus);
+  }, [id]);
 
   const load = useCallback(async () => {
     const query = dateParam ? `&date=${encodeURIComponent(dateParam)}` : "";
@@ -111,7 +147,31 @@ export default function BulletinPage() {
       setItems(payload.bulletin.script.items.map((item) => ({ ...item })));
     }
     setLoading(false);
-  }, [id, dateParam]);
+    await loadAnchor();
+  }, [id, dateParam, loadAnchor]);
+
+  // Baz video hazırlanırken durumu yenile
+  useEffect(() => {
+    if (!anchor?.preparing) return;
+    const timer = setInterval(loadAnchor, 6000);
+    return () => clearInterval(timer);
+  }, [anchor?.preparing, loadAnchor]);
+
+  async function anchorAction(label: string, request: () => Promise<Response>, ok: string) {
+    setAnchorBusy(label);
+    setAnchorMessage("");
+    try {
+      const response = await request();
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) setAnchorMessage(payload.error || "İşlem başarısız");
+      else setAnchorMessage(ok);
+    } catch (error) {
+      setAnchorMessage(error instanceof Error ? error.message : "İşlem başarısız");
+    }
+    setAnchorBusy("");
+    setAnchorFile(null);
+    await loadAnchor();
+  }
 
   useEffect(() => {
     const timer = setTimeout(load, 0);
@@ -187,11 +247,11 @@ export default function BulletinPage() {
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ workspaceId: id, action: "generate", date: dateParam || undefined }),
                     }),
-                  "Bülten üretimi tamamlandı.",
+                  "Üretim başladı; sayfa kendini yeniler.",
                 )
               }
             >
-              {busy === "generate" ? "Üretiliyor… (1-3 dk)" : bulletin ? "Baştan yeniden üret" : "Şimdi üret"}
+              {busy === "generate" ? "Başlatılıyor…" : bulletin ? "Baştan yeniden üret" : "Şimdi üret"}
             </button>
           </div>
         }
@@ -239,11 +299,9 @@ export default function BulletinPage() {
                 </h3>
               </div>
               <div className="flex flex-wrap gap-2 text-xs text-muted">
+                <span className="rounded-full border border-line px-3 py-1">Ses: {voiceText(bulletin.ttsProvider, bulletin.voice)}</span>
                 <span className="rounded-full border border-line px-3 py-1">
-                  Ses: {bulletin.ttsProvider ? `${bulletin.ttsProvider === "edge" ? "Edge" : "Piper"} · ${bulletin.voice}` : "—"}
-                </span>
-                <span className="rounded-full border border-line px-3 py-1">
-                  Spiker: {bulletin.avatarProvider === "none" ? "yok (marka kartı)" : bulletin.avatarProvider}
+                  Spiker: {anchorText(bulletin.avatarProvider, settings?.anchorSecondaryName || "")}
                 </span>
                 {bulletin.audioDuration ? (
                   <span className="rounded-full border border-line px-3 py-1">Süre: {bulletin.audioDuration.toFixed(1)} sn</span>
@@ -272,7 +330,13 @@ export default function BulletinPage() {
               {bulletin.status === "rejected" ? <span className="rounded-lg bg-danger/20 px-3 py-1 text-xs text-danger">Reddedildi</span> : null}
             </div>
             {bulletin.error ? <p className="mt-3 text-sm text-danger">{bulletin.error}</p> : null}
-            {producing ? <p className="mt-3 text-sm text-muted">Üretim sürüyor; sayfa kendini yeniler.</p> : null}
+            {producing ? (
+              <p className="mt-3 text-sm text-muted">
+                {bulletin.status === "avatar_pending"
+                  ? "Spiker render ediliyor (Wav2Lip, CPU; birkaç dakika sürer). Sayfa kendini yeniler."
+                  : "Üretim sürüyor; sayfa kendini yeniler."}
+              </p>
+            ) : null}
 
             <div className="mt-4 flex flex-wrap gap-2">
               {ready && bulletin.status !== "published" ? (
@@ -295,7 +359,7 @@ export default function BulletinPage() {
                   className="btn"
                   type="button"
                   disabled={Boolean(busy)}
-                  onClick={() => call("regen", () => patch({ action: "regenerate", keepDrafts: true }), "Metin, ses ve video yeniden üretildi.")}
+                  onClick={() => call("regen", () => patch({ action: "regenerate", keepDrafts: true }), "Yeniden üretim başladı; sayfa kendini yeniler.")}
                 >
                   {busy === "regen" ? "Üretiliyor…" : "Aynı haberlerle yeniden üret"}
                 </button>
@@ -422,7 +486,7 @@ export default function BulletinPage() {
                                 call(
                                   `replace-${draft.id}`,
                                   () => patch({ action: "replaceDraft", fromDraftId: draft.id, toDraftId: replacement }),
-                                  "Haber değiştirildi; metin, ses ve video yeniden üretildi.",
+                                  "Haber değiştirildi; yeniden üretim başladı.",
                                 )
                               }
                             >
@@ -441,7 +505,7 @@ export default function BulletinPage() {
                       className="btn-accent btn"
                       type="button"
                       disabled={Boolean(busy)}
-                      onClick={() => call("script", () => patch({ action: "script", items }), "Metin kaydedildi; ses ve video yeniden üretildi.")}
+                      onClick={() => call("script", () => patch({ action: "script", items }), "Metin kaydedildi; ses ve video yeniden üretiliyor.")}
                     >
                       {busy === "script" ? "Üretiliyor…" : "Metni kaydet, sesi ve videoyu yeniden üret"}
                     </button>
@@ -453,6 +517,116 @@ export default function BulletinPage() {
           </div>
         </>
       ) : null}
+
+      <section className="card mt-8 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 className="text-sm uppercase tracking-wide text-muted">Yedek spiker (Wav2Lip, CPU)</h4>
+            <p className="mt-1 text-sm text-muted">
+              Bir kez yüklenen baz spiker videosuna her gün o günün sesiyle dudak senkronu yapılır. Giriş/kapanışta tam ekran,
+              haberlerde sağ altta küçük pencere. Ayar: {settings?.bulletinAnchorMode === "none" ? "Yok" : settings?.bulletinAnchorMode === "wav2lip" ? "Yedek erkek spiker" : "Otomatik"}.
+            </p>
+          </div>
+          {anchor ? (
+            <span className={`rounded-full px-3 py-1 text-xs ${anchor.ready ? "bg-ok/20 text-ok" : anchor.preparing ? "bg-accent/20 text-accent" : "bg-hold/20 text-hold"}`}>
+              {anchor.ready ? "Hazır" : anchor.preparing ? "Hazırlanıyor…" : "Hazır değil"}
+            </span>
+          ) : null}
+        </div>
+        {anchor ? (
+          <div className="mt-4 grid gap-2 text-sm md:grid-cols-2">
+            <div className="rounded-xl bg-[#0e1218] p-3">
+              <p className="text-xs uppercase tracking-wide text-muted">Baz video</p>
+              {anchor.baseVideo.exists ? (
+                <>
+                  <p className="mt-1">
+                    {anchor.baseVideo.width}x{anchor.baseVideo.height} · {anchor.baseVideo.duration.toFixed(1)} sn ·{" "}
+                    {anchor.facesCached ? <span className="text-ok">yüz önbelleği var</span> : <span className="text-hold">yüz önbelleği yok</span>}
+                  </p>
+                  <video src={anchor.baseVideo.path} controls muted playsInline className="mt-2 h-40 rounded-lg bg-black" />
+                </>
+              ) : (
+                <p className="mt-1 text-muted">Yüklenmemiş. 45-60 sn, dikey, yüz kameraya dönük, tek kişi, sabit çekim mp4 yükle.</p>
+              )}
+            </div>
+            <div className="rounded-xl bg-[#0e1218] p-3">
+              <p className="text-xs uppercase tracking-wide text-muted">Wav2Lip kurulumu</p>
+              {anchor.wav2lip.ok ? (
+                <p className="mt-1 text-ok">Kurulu · {anchor.wav2lip.dir}</p>
+              ) : (
+                <ul className="mt-1 list-disc space-y-1 pl-4 text-hold">
+                  {anchor.wav2lip.missing.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-2 text-xs text-muted">Kurulum adımları: scripts/wav2lip-setup.md</p>
+            </div>
+          </div>
+        ) : null}
+        {anchor?.prepareInfo ? <p className="mt-3 text-sm text-muted">{anchor.prepareInfo}</p> : null}
+        {anchor?.prepareError ? <p className="mt-3 text-sm text-danger">{anchor.prepareError}</p> : null}
+        {anchorMessage ? <p className={`mt-3 text-sm ${/başarısız|hata/i.test(anchorMessage) ? "text-danger" : "text-ok"}`}>{anchorMessage}</p> : null}
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <input
+            type="file"
+            accept="video/mp4,video/quicktime,video/*"
+            className="field max-w-sm"
+            disabled={Boolean(anchorBusy) || anchor?.preparing}
+            onChange={(e) => setAnchorFile(e.target.files?.[0] || null)}
+          />
+          <button
+            className="btn-accent btn"
+            type="button"
+            disabled={!anchorFile || Boolean(anchorBusy) || anchor?.preparing}
+            onClick={() =>
+              anchorAction(
+                "upload",
+                () => {
+                  const form = new FormData();
+                  form.append("workspaceId", id);
+                  if (anchorFile) form.append("video", anchorFile);
+                  return fetch("/api/bulletins/anchor", { method: "POST", body: form });
+                },
+                "Yüklendi; normalize ve yüz tespiti arka planda sürüyor.",
+              )
+            }
+          >
+            {anchorBusy === "upload" ? "Yükleniyor…" : "Yükle ve hazırla"}
+          </button>
+          {anchor?.baseVideo.exists && !anchor.facesCached ? (
+            <button
+              className="btn"
+              type="button"
+              disabled={Boolean(anchorBusy) || anchor.preparing || !anchor.wav2lip.ok}
+              onClick={() =>
+                anchorAction(
+                  "faces",
+                  () =>
+                    fetch("/api/bulletins/anchor", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ workspaceId: id, action: "faces" }),
+                    }),
+                  "Yüz tespiti arka planda başladı.",
+                )
+              }
+            >
+              Yüz önbelleğini üret
+            </button>
+          ) : null}
+          {anchor?.baseVideo.exists ? (
+            <button
+              className="btn-danger btn"
+              type="button"
+              disabled={Boolean(anchorBusy) || anchor.preparing}
+              onClick={() => anchorAction("delete", () => fetch(`/api/bulletins/anchor?workspaceId=${id}`, { method: "DELETE" }), "Baz video silindi.")}
+            >
+              Sil
+            </button>
+          ) : null}
+        </div>
+      </section>
 
       {data?.history?.length ? (
         <section className="mt-8">

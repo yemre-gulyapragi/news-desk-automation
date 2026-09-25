@@ -65,6 +65,7 @@ export default function AiPage() {
   const [bulletinAutoPublish, setBulletinAutoPublish] = useState(false);
   const [bulletinNewsCount, setBulletinNewsCount] = useState(5);
   const [bulletinDurationSec, setBulletinDurationSec] = useState(45);
+  const [bulletinAnchorMode, setBulletinAnchorMode] = useState("auto");
   const [anchorPrimaryName, setAnchorPrimaryName] = useState("");
   const [anchorSecondaryName, setAnchorSecondaryName] = useState("");
 
@@ -102,6 +103,7 @@ export default function AiPage() {
     setBulletinAutoPublish(Boolean(identity.bulletinAutoPublish));
     setBulletinNewsCount(identity.bulletinNewsCount || 5);
     setBulletinDurationSec(identity.bulletinDurationSec || 45);
+    setBulletinAnchorMode(identity.bulletinAnchorMode || "auto");
     setAnchorPrimaryName(identity.anchorPrimaryName || "");
     setAnchorSecondaryName(identity.anchorSecondaryName || "");
     const settings = await settingsResponse.json();
@@ -137,6 +139,7 @@ export default function AiPage() {
         bulletinAutoPublish,
         bulletinNewsCount,
         bulletinDurationSec,
+        bulletinAnchorMode,
         anchorPrimaryName,
         anchorSecondaryName,
       }),
@@ -395,18 +398,27 @@ export default function AiPage() {
             Onay bekleme, saatinde otomatik yayınla
           </label>
         </div>
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid gap-3 md:grid-cols-3">
+          <label className="grid gap-1 text-sm">
+            Spiker
+            <select className="field" value={bulletinAnchorMode} onChange={(e) => setBulletinAnchorMode(e.target.value)}>
+              <option value="auto">Otomatik — hazırsa yedek erkek spiker, değilse marka kartı</option>
+              <option value="wav2lip">Yedek erkek spiker (Wav2Lip)</option>
+              <option value="none">Yok — marka kartı</option>
+            </select>
+          </label>
           <label className="grid gap-1 text-sm">
             Ana spiker adı (Faz 3)
             <input className="field" value={anchorPrimaryName} onChange={(e) => setAnchorPrimaryName(e.target.value)} placeholder="Kadın spiker" />
           </label>
           <label className="grid gap-1 text-sm">
-            Yedek spiker adı (Faz 2)
+            Yedek spiker adı (ekranda görünür)
             <input className="field" value={anchorSecondaryName} onChange={(e) => setAnchorSecondaryName(e.target.value)} placeholder="Erkek spiker" />
           </label>
         </div>
         <p className="text-xs text-muted">
-          Ses: Edge TTS (tr-TR-EmelNeural, +%10), yedek Piper. Spiker bu fazda yok; giriş ve kapanışta marka kartı görünür.
+          Ses spikerle eşleşir: spikersizde Edge tr-TR-EmelNeural (kadın), yedek spikerde tr-TR-AhmetNeural (erkek); ikisinde de +%10 hız, yedek Piper.
+          Baz spiker videosu ve Wav2Lip kurulumu Bülten sayfasındaki Yedek spiker kartından yönetilir.
         </p>
         <button className="btn-accent btn" type="button" onClick={saveIdentity}>
           Bülten ayarlarını kaydet

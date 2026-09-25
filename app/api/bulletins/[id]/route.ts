@@ -37,15 +37,17 @@ export async function PATCH(request: Request, { params }: Params) {
   const action = String(body.action || "");
   try {
     let updated;
+    // Üretim tetikleyen işlemler arka planda sürer; panel durumu yenileyerek izler.
+    const background = { background: true };
     switch (action) {
       case "regenerate":
-        updated = await regenerateBulletin(id, { keepDrafts: body.keepDrafts !== false });
+        updated = await regenerateBulletin(id, { keepDrafts: body.keepDrafts !== false }, background);
         break;
       case "script":
-        updated = await updateBulletinScript(id, Array.isArray(body.items) ? body.items : []);
+        updated = await updateBulletinScript(id, Array.isArray(body.items) ? body.items : [], background);
         break;
       case "replaceDraft":
-        updated = await replaceBulletinDraft(id, String(body.fromDraftId || ""), String(body.toDraftId || ""));
+        updated = await replaceBulletinDraft(id, String(body.fromDraftId || ""), String(body.toDraftId || ""), background);
         break;
       case "approve":
         updated = await approveBulletin(id);

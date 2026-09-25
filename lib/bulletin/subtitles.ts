@@ -66,6 +66,8 @@ export function buildBulletinAss(input: {
   words: WordTiming[];
   segments: SegmentTiming[];
   totalDuration: number;
+  /** Spikerli düzen: giriş/kapanışta tam ekran spiker üstüne marka ve site etiketi, PiP altına spiker adı. */
+  labels?: { intro?: string; outro?: string; anchor?: string };
 }) {
   const font = subtitleFont();
   const header = `[Script Info]
@@ -80,6 +82,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Headline,${font},56,&H00FFFFFF,&H00FFFFFF,&H00000000,&H6E000000,-1,0,0,0,100,100,0,0,3,12,0,5,110,110,0,1
 Style: Sub,${font},50,&H0017A0D4,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,1,5,110,110,0,1
 Style: Tag,${font},34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H000C0C63,-1,0,0,0,100,100,2,0,3,10,0,5,0,0,0,1
+Style: Label,${font},40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H6E000000,-1,0,0,0,100,100,1,0,3,12,0,5,110,110,0,1
+Style: Name,${font},26,&H00FFFFFF,&H00FFFFFF,&H00000000,&H000C0C63,-1,0,0,0,100,100,1,0,3,8,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -104,6 +108,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         events.push(
           `Dialogue: 1,${assTime(segment.start)},${assTime(end)},Tag,,0,0,0,,{\\an5\\pos(${STORY_PHOTO.left + 90},${BROLL.top + 40})} ${itemIndex + 1} / ${input.script.items.length} `,
         );
+        if (input.labels?.anchor) {
+          // PiP kutusunun hemen altında spiker adı (kutu: sağ alt köşe, 300x400 + kenar)
+          const pipCenterX = BROLL.left + BROLL.width - 20 - 153;
+          events.push(
+            `Dialogue: 1,${assTime(segment.start)},${assTime(end)},Name,,0,0,0,,{\\an5\\pos(${pipCenterX},${BROLL.top + BROLL.height - 8})} ${escapeAss(input.labels.anchor)} `,
+          );
+        }
         // cümleleri ayrı satır olarak göster
         const split = wordCount(item.line1);
         const first = words.slice(0, split);
@@ -117,6 +128,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           );
         }
         return;
+      }
+    }
+
+    if (input.labels && (segment.kind === "intro" || segment.kind === "outro")) {
+      const label = segment.kind === "intro" ? input.labels.intro : input.labels.outro;
+      if (label) {
+        events.push(
+          `Dialogue: 1,${assTime(segment.start)},${assTime(end)},Label,,0,0,0,,{\\an5\\pos(${CENTER_X},${STORY_PHOTO.top + 90})} ${escapeAss(label)} `,
+        );
       }
     }
 

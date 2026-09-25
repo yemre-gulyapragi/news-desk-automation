@@ -1,5 +1,6 @@
 import type { Bulletin, Workspace } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { anchorNotReadyReason, anchorStatus, renderWav2lipAnchor } from "@/lib/bulletin/anchor";
 import { composeBulletinVideo } from "@/lib/bulletin/compose";
 import { bulletinCaption, bulletinScriptOf, publishBulletin } from "@/lib/bulletin/publish";
 import {
@@ -23,7 +24,7 @@ import {
   sendBulletinText,
 } from "@/lib/bulletin/telegram";
 import { istanbulDate, istanbulDateTime, minutesOf, nowMinutes, turkishLongDate } from "@/lib/bulletin/time";
-import { synthesizeBulletin, type SegmentTiming, type WordTiming } from "@/lib/bulletin/tts";
+import { synthesizeBulletin, type SegmentTiming, type VoiceGender, type WordTiming } from "@/lib/bulletin/tts";
 import { withIdentityDefaults } from "@/lib/prompt";
 import { getAiRuntime } from "@/lib/workspace";
 
@@ -31,6 +32,27 @@ export const PRODUCING_STATUSES = ["selecting", "scripted", "voiced", "avatar_pe
 const MAX_STAGE_ATTEMPTS = 3;
 /** Yayın saatinden bu kadar dakika sonra hâlâ üretilmemişse o gün için vazgeçilir. */
 const LATE_CUTOFF_MINUTES = 180;
+/** Yayına bu kadar dakikadan az kaldıysa CPU'da Wav2Lip denenmez, spikersiz devam edilir. */
+const ANCHOR_MIN_MINUTES_LEFT = 15;
+
+export type AnchorPlan = { provider: "wav2lip" | "none"; gender: VoiceGender; reason: string };
+
+/** Spiker planı: ayar + kurulum/baz video durumu + kalan süre. TTS cinsiyeti buna göre seçilir. */
+export async function planAnchor(workspace: Workspace, date: string): Promise<AnchorPlan> {
+  const mode = workspace.bulletinAnchorMode || "auto";
+  if (mode === "none") return { provider: "none", gender: "female", reason: "Spiker ayarı: yok" };
+  const status = await anchorStatus(workspace.id).catch(() => null);
+  const notReady = status ? anchorNotReadyReason(status) : "Spiker durumu okunamadı";
+  if (notReady) return { provider: "none", gender: "female", reason: notReady };
+  if (date === istanbulDate()) {
+    const { publishMin } = bulletinSchedule(workspace, date);
+    const left = publishMin - nowMinutes();
+    if (left >= 0 && left < ANCHOR_MIN_MINUTES_LEFT) {
+      return { provider: "none", gender: "female", reason: `Yayına ${left} dk kaldı; Wav2Lip için süre yetersiz.` };
+    }
+  }
+  return { provider: "wav2lip", gender: "male", reason: "" };
+}
 
 export type LogEntry = { at: string; step: string; level: "info" | "warn" | "error"; message: string };
 
@@ -53,6 +75,10 @@ async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   } finally {
     if (locks.get(key) === current) locks.delete(key);
   }
+}
+
+export function isWorkspaceBusy(key: string) {
+  return locks.has(key);
 }
 
 export function parseLog(raw: string): LogEntry[] {
@@ -161,12 +187,22 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     }
   }
 
-  // 2) Ses
+  // 2) Spiker planı + ses (ses cinsiyeti spikerle eşleşir)
   if (bulletin.status === "scripted") {
     const step = "ses";
     try {
+      const plan = await planAnchor(workspace, bulletin.date);
+      if (plan.provider === "none" && (workspace.bulletinAnchorMode || "auto") !== "none") {
+        await appendLog(bulletin.id, "spiker", "warn", `Spiker kullanılmayacak: ${plan.reason}`);
+      } else if (plan.provider === "wav2lip") {
+        await appendLog(bulletin.id, "spiker", "info", "Yedek erkek spiker (Wav2Lip) planlandı; ses erkek.");
+      }
+      bulletin = await prisma.bulletin.update({
+        where: { id: bulletin.id },
+        data: { avatarProvider: plan.provider, avatarVideoPath: "" },
+      });
       const script = bulletinScriptOf(bulletin);
-      const tts = await synthesizeBulletin({ bulletinId: bulletin.id, segments: scriptSegments(script) });
+      const tts = await synthesizeBulletin({ bulletinId: bulletin.id, segments: scriptSegments(script), gender: plan.gender });
       for (const warning of tts.warnings) await appendLog(bulletin.id, step, "warn", warning);
       await appendLog(bulletin.id, step, "info", `Ses hazır: ${tts.provider} · ${tts.voice} · ${tts.duration.toFixed(1)} sn.`);
       const target = workspace.bulletinDurationSec || 45;
@@ -195,8 +231,50 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     }
   }
 
-  // 3) Spiker (Faz 1: yok) → montaj
-  if (bulletin.status === "voiced" || bulletin.status === "avatar_ready" || bulletin.status === "avatar_pending") {
+  // 3) Spiker: Wav2Lip dudak senkronu (tek deneme; olmazsa spikersiz devam)
+  if (bulletin.status === "avatar_pending") {
+    // Önceki çalıştırma yarıda kalmış (süreç yeniden başlamış olabilir): spikersiz devam.
+    await appendLog(bulletin.id, "spiker", "warn", "Spiker render'ı yarıda kalmıştı; spikersiz devam ediliyor.");
+    bulletin = await prisma.bulletin.update({
+      where: { id: bulletin.id },
+      data: { status: "avatar_ready", avatarProvider: "none", avatarVideoPath: "" },
+    });
+  }
+  if (bulletin.status === "voiced") {
+    if (bulletin.avatarProvider === "wav2lip") {
+      bulletin = await prisma.bulletin.update({ where: { id: bulletin.id }, data: { status: "avatar_pending" } });
+      await appendLog(bulletin.id, "spiker", "info", "Wav2Lip dudak senkronu başladı (CPU, birkaç dakika).");
+      try {
+        const rendered = await renderWav2lipAnchor({
+          bulletinId: bulletin.id,
+          workspaceId: workspace.id,
+          audioPath: bulletin.audioPath,
+        });
+        await appendLog(
+          bulletin.id,
+          "spiker",
+          "info",
+          `Spiker hazır: ${rendered.duration.toFixed(1)} sn, ${rendered.elapsedSec} sn sürdü.`,
+        );
+        bulletin = await prisma.bulletin.update({
+          where: { id: bulletin.id },
+          data: { status: "avatar_ready", avatarVideoPath: rendered.path },
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Wav2Lip hatası";
+        await appendLog(bulletin.id, "spiker", "warn", `Spiker üretilemedi, spikersiz devam: ${message}`);
+        bulletin = await prisma.bulletin.update({
+          where: { id: bulletin.id },
+          data: { status: "avatar_ready", avatarProvider: "none", avatarVideoPath: "" },
+        });
+      }
+    } else {
+      bulletin = await prisma.bulletin.update({ where: { id: bulletin.id }, data: { status: "avatar_ready" } });
+    }
+  }
+
+  // 4) Montaj
+  if (bulletin.status === "avatar_ready") {
     const step = "montaj";
     try {
       const script = bulletinScriptOf(bulletin);
@@ -216,16 +294,23 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         audioDuration: Number(timings.duration || 0),
         words: Array.isArray(timings.words) ? timings.words : [],
         segments: Array.isArray(timings.segments) ? timings.segments : [],
+        anchorVideoPath: bulletin.avatarProvider === "wav2lip" && bulletin.avatarVideoPath ? bulletin.avatarVideoPath : "",
+        anchorName: workspace.anchorSecondaryName,
       });
       await appendLog(
         bulletin.id,
         step,
         "info",
-        `Video hazır: ${composed.duration.toFixed(1)} sn · b-roll: ${composed.brollKinds.join(", ")}.`,
+        `Video hazır: ${composed.duration.toFixed(1)} sn · ${composed.withAnchor ? "spikerli" : "spikersiz"} · b-roll: ${composed.brollKinds.join(", ")}.`,
       );
       bulletin = await prisma.bulletin.update({
         where: { id: bulletin.id },
-        data: { finalVideoPath: composed.videoPath, avatarProvider: "none", status: "rendered", error: "" },
+        data: {
+          finalVideoPath: composed.videoPath,
+          avatarProvider: composed.withAnchor ? bulletin.avatarProvider : "none",
+          status: "rendered",
+          error: "",
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Montaj hatası";
@@ -238,7 +323,7 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     }
   }
 
-  // 4) Telegram'a onay
+  // 5) Telegram'a onay
   if (bulletin.status === "rendered") {
     const script = bulletinScriptOf(bulletin);
     const { publishAt } = bulletinSchedule(workspace, bulletin.date);
@@ -296,7 +381,12 @@ async function doPublish(bulletinId: string, workspace: Workspace, reason: strin
     `Facebook: ${result.facebookPostId ? "gitti" : "gitmedi"}`,
     result.error,
   ].filter(Boolean);
-  const text = bulletinSummaryText(updated, script, complete ? "Bülten yayınlandı" : anyPosted ? "Bülten kısmen yayınlandı" : "Bülten yayınlanamadı");
+  const text = bulletinSummaryText(
+    updated,
+    script,
+    complete ? "Bülten yayınlandı" : anyPosted ? "Bülten kısmen yayınlandı" : "Bülten yayınlanamadı",
+    workspace.anchorSecondaryName,
+  );
   await editBulletinMessage(
     workspace,
     updated.telegramMessageId,
@@ -316,6 +406,9 @@ export async function runBulletinTick(
   opts?: { force?: boolean; date?: string },
 ): Promise<TickResult> {
   const date = opts?.date || istanbulDate(now);
+  if (isWorkspaceBusy(workspace.id)) {
+    return { workspaceId: workspace.id, date, status: "", action: "mesgul" };
+  }
   return withLock(workspace.id, async () => {
     const { publishMin, prepareMin, publishAt } = bulletinSchedule(workspace, date);
     const minutes = nowMinutes(now);
@@ -383,48 +476,87 @@ export async function runAllBulletinTicks(now = new Date(), opts?: { force?: boo
   return { workspaces: workspaces.length, results };
 }
 
+export type RunMode = { background?: boolean };
+
+/**
+ * Üretimi iş akışı kilidi altında başlatır. background=true ise beklemez, mevcut kaydı döner
+ * (panel 8 sn'de bir yeniler); hata günlüğe yazılır.
+ */
+async function startProduction(id: string, workspace: Workspace, mode?: RunMode): Promise<Bulletin> {
+  const job = withLock(workspace.id, () => produce(id, workspace));
+  if (!mode?.background) return job;
+  job.catch(async (error) => {
+    const message = error instanceof Error ? error.message : "Üretim başarısız";
+    await appendLog(id, "uretim", "error", message).catch(() => undefined);
+    await prisma.bulletin.update({ where: { id }, data: { status: "failed", error: message } }).catch(() => undefined);
+  });
+  return prisma.bulletin.findUniqueOrThrow({ where: { id } });
+}
+
+function ensureNotBusy(workspaceId: string) {
+  if (isWorkspaceBusy(workspaceId)) {
+    throw new Error("Bu iş akışında bülten üretimi sürüyor; bitmesini bekle.");
+  }
+}
+
 /** Panelden "Şimdi üret": bugünün bülteni yoksa oluşturur, varsa sıfırlayıp yeniden üretir. */
-export async function generateNow(workspaceId: string, date = istanbulDate()) {
+export async function generateNow(workspaceId: string, date = istanbulDate(), mode?: RunMode) {
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } });
   const existing = await prisma.bulletin.findUnique({ where: { workspaceId_date: { workspaceId, date } } });
-  if (existing) return regenerateBulletin(existing.id, { keepDrafts: false });
-  await runBulletinTick(workspace, new Date(), { force: true, date });
-  return prisma.bulletin.findUniqueOrThrow({ where: { workspaceId_date: { workspaceId, date } } });
+  if (existing) return regenerateBulletin(existing.id, { keepDrafts: false }, mode);
+  ensureNotBusy(workspaceId);
+  const { publishAt } = bulletinSchedule(workspace, date);
+  const created = await prisma.bulletin.create({
+    data: { workspaceId, date, status: "selecting", scheduledFor: publishAt },
+  });
+  await appendLog(created.id, "baslangic", "info", "Elle başlatıldı.");
+  return startProduction(created.id, workspace, mode);
 }
 
-export async function regenerateBulletin(id: string, opts?: { keepDrafts?: boolean; keepScript?: boolean }) {
+export async function regenerateBulletin(
+  id: string,
+  opts?: { keepDrafts?: boolean; keepScript?: boolean },
+  mode?: RunMode,
+) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: bulletin.workspaceId } });
-  return withLock(workspace.id, async () => {
-    if (bulletin.status === "published") throw new Error("Yayınlanmış bülten yeniden üretilemez");
-    const keepScript = Boolean(opts?.keepScript && bulletin.script && bulletin.script !== "{}");
-    await prisma.bulletin.update({
-      where: { id },
-      data: {
-        status: keepScript ? "scripted" : "selecting",
-        draftIds: opts?.keepDrafts || keepScript ? bulletin.draftIds : "[]",
-        script: keepScript ? bulletin.script : "{}",
-        scriptText: keepScript ? bulletin.scriptText : "",
-        audioPath: "",
-        wordTimings: "[]",
-        finalVideoPath: "",
-        error: "",
-        reminderSentAt: null,
-        log: "[]",
-      },
-    });
-    await appendLog(id, "baslangic", "info", keepScript ? "Ses ve video yeniden üretiliyor." : opts?.keepDrafts ? "Metin, ses ve video yeniden üretiliyor." : "Haberler yeniden seçiliyor.");
-    if (bulletin.telegramMessageId) {
-      await editBulletinMessage(workspace, bulletin.telegramMessageId, "Yeniden üretiliyor…").catch(() => undefined);
-    }
-    return produce(id, workspace);
+  if (bulletin.status === "published") throw new Error("Yayınlanmış bülten yeniden üretilemez");
+  ensureNotBusy(workspace.id);
+  const keepScript = Boolean(opts?.keepScript && bulletin.script && bulletin.script !== "{}");
+  await prisma.bulletin.update({
+    where: { id },
+    data: {
+      status: keepScript ? "scripted" : "selecting",
+      draftIds: opts?.keepDrafts || keepScript ? bulletin.draftIds : "[]",
+      script: keepScript ? bulletin.script : "{}",
+      scriptText: keepScript ? bulletin.scriptText : "",
+      audioPath: "",
+      wordTimings: "[]",
+      avatarVideoPath: "",
+      avatarProvider: "none",
+      finalVideoPath: "",
+      error: "",
+      reminderSentAt: null,
+      log: "[]",
+    },
   });
+  await appendLog(
+    id,
+    "baslangic",
+    "info",
+    keepScript ? "Ses ve video yeniden üretiliyor." : opts?.keepDrafts ? "Metin, ses ve video yeniden üretiliyor." : "Haberler yeniden seçiliyor.",
+  );
+  if (bulletin.telegramMessageId) {
+    await editBulletinMessage(workspace, bulletin.telegramMessageId, "Yeniden üretiliyor…").catch(() => undefined);
+  }
+  return startProduction(id, workspace, mode);
 }
 
-export async function updateBulletinScript(id: string, items: Partial<BulletinScriptItem>[]) {
+export async function updateBulletinScript(id: string, items: Partial<BulletinScriptItem>[], mode?: RunMode) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: bulletin.workspaceId } });
   if (bulletin.status === "published") throw new Error("Yayınlanmış bülten düzenlenemez");
+  ensureNotBusy(workspace.id);
   const drafts = await loadDraftsByIds(parseIds(bulletin.draftIds));
   const current = bulletinScriptOf(bulletin);
   const nextItems = drafts.map((draft) => {
@@ -438,12 +570,13 @@ export async function updateBulletinScript(id: string, items: Partial<BulletinSc
     data: { script: JSON.stringify(script), scriptText: scriptToText(script) },
   });
   await appendLog(id, "metin", "info", "Metin panelden düzenlendi.");
-  return regenerateBulletin(id, { keepScript: true });
+  return regenerateBulletin(id, { keepScript: true }, mode);
 }
 
-export async function replaceBulletinDraft(id: string, fromDraftId: string, toDraftId: string) {
+export async function replaceBulletinDraft(id: string, fromDraftId: string, toDraftId: string, mode?: RunMode) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   if (bulletin.status === "published") throw new Error("Yayınlanmış bülten düzenlenemez");
+  ensureNotBusy(bulletin.workspaceId);
   const ids = parseIds(bulletin.draftIds);
   const index = ids.indexOf(fromDraftId);
   if (index < 0) throw new Error("Değiştirilecek haber bültende yok");
@@ -453,7 +586,7 @@ export async function replaceBulletinDraft(id: string, fromDraftId: string, toDr
   ids[index] = toDraftId;
   await prisma.bulletin.update({ where: { id }, data: { draftIds: JSON.stringify(ids) } });
   await appendLog(id, "secim", "info", `Haber değiştirildi: ${target.title.slice(0, 80)}`);
-  return regenerateBulletin(id, { keepDrafts: true });
+  return regenerateBulletin(id, { keepDrafts: true }, mode);
 }
 
 export async function bulletinCandidateList(workspaceId: string, date: string, count: number) {
@@ -489,7 +622,7 @@ export async function approveBulletin(id: string, opts?: { publishNow?: boolean 
     await editBulletinMessage(
       workspace,
       updated.telegramMessageId,
-      bulletinSummaryText(updated, script, `Onaylandı · ${workspace.bulletinTime}'da yayınlanacak`),
+      bulletinSummaryText(updated, script, `Onaylandı · ${workspace.bulletinTime}'da yayınlanacak`, workspace.anchorSecondaryName),
       emptyKeyboard(),
     ).catch(() => undefined);
     return prisma.bulletin.findUniqueOrThrow({ where: { id } });
@@ -505,7 +638,7 @@ export async function rejectBulletin(id: string, reason = "Reddedildi") {
   await editBulletinMessage(
     workspace,
     updated.telegramMessageId,
-    bulletinSummaryText(updated, bulletinScriptOf(updated), "Reddedildi"),
+    bulletinSummaryText(updated, bulletinScriptOf(updated), "Reddedildi", workspace.anchorSecondaryName),
     emptyKeyboard(),
   ).catch(() => undefined);
   return prisma.bulletin.findUniqueOrThrow({ where: { id } });

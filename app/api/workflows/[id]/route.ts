@@ -15,6 +15,7 @@ type BulletinFields = {
   bulletinAutoPublish: boolean;
   bulletinNewsCount: number;
   bulletinDurationSec: number;
+  bulletinAnchorMode: string;
   anchorPrimaryName: string;
   anchorSecondaryName: string;
   kaggleJobToken: string;
@@ -29,6 +30,7 @@ function bulletinFields(workspace: BulletinFields) {
     bulletinAutoPublish: workspace.bulletinAutoPublish,
     bulletinNewsCount: workspace.bulletinNewsCount,
     bulletinDurationSec: workspace.bulletinDurationSec,
+    bulletinAnchorMode: workspace.bulletinAnchorMode,
     anchorPrimaryName: workspace.anchorPrimaryName,
     anchorSecondaryName: workspace.anchorSecondaryName,
     kaggleJobToken: workspace.kaggleJobToken ? "••••••••" : "",
@@ -121,6 +123,9 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         typeof body.bulletinAutoPublish === "boolean" ? body.bulletinAutoPublish : workspace.bulletinAutoPublish,
       bulletinNewsCount: clampInt(body.bulletinNewsCount, workspace.bulletinNewsCount, 3, 8),
       bulletinDurationSec: clampInt(body.bulletinDurationSec, workspace.bulletinDurationSec, 30, 90),
+      bulletinAnchorMode: ["auto", "none", "wav2lip"].includes(String(body.bulletinAnchorMode))
+        ? String(body.bulletinAnchorMode)
+        : workspace.bulletinAnchorMode,
       anchorPrimaryName: String(body.anchorPrimaryName ?? workspace.anchorPrimaryName),
       anchorSecondaryName: String(body.anchorSecondaryName ?? workspace.anchorSecondaryName),
       kaggleJobToken:

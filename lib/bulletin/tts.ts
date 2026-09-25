@@ -33,7 +33,13 @@ export type TtsResult = {
   warnings: string[];
 };
 
-export const EDGE_VOICE = "tr-TR-EmelNeural";
+export type VoiceGender = "female" | "male";
+/** Kadın: ana spiker (Faz 3). Erkek: yedek Wav2Lip spikeri. */
+export const EDGE_VOICES: Record<VoiceGender, string> = {
+  female: "tr-TR-EmelNeural",
+  male: "tr-TR-AhmetNeural",
+};
+export const EDGE_VOICE = EDGE_VOICES.female;
 export const EDGE_RATE = "+10%";
 export const PIPER_DEFAULT_VOICE = "tr_TR-fahrettin-medium";
 const SEGMENT_GAP_SEC = 0.35;
@@ -158,23 +164,23 @@ function alignWords(text: string, raw: RawWord[], start: number, end: number): {
   }));
 }
 
-async function synthesizeEdgePython(python: string, text: string, dir: string, name: string) {
+async function synthesizeEdgePython(python: string, voice: string, text: string, dir: string, name: string) {
   const textFile = path.join(dir, `${name}.txt`);
   const mp3 = path.join(dir, `${name}.mp3`);
   const json = path.join(dir, `${name}.json`);
   await writeFile(textFile, text, "utf8");
-  await run(python, ["-", textFile, mp3, json, EDGE_VOICE, EDGE_RATE], 90000, { input: EDGE_PY });
+  await run(python, ["-", textFile, mp3, json, voice, EDGE_RATE], 90000, { input: EDGE_PY });
   const words = JSON.parse(await readFile(json, "utf8")) as RawWord[];
   const buffer = await readFile(mp3);
   if (buffer.length < 1000) throw new Error("Edge TTS boş ses döndürdü");
   return { file: mp3, words };
 }
 
-async function synthesizeEdgeCli(cli: string, text: string, dir: string, name: string) {
+async function synthesizeEdgeCli(cli: string, voice: string, text: string, dir: string, name: string) {
   const textFile = path.join(dir, `${name}.txt`);
   const mp3 = path.join(dir, `${name}.mp3`);
   await writeFile(textFile, text, "utf8");
-  await run(cli, ["--voice", EDGE_VOICE, `--rate=${EDGE_RATE}`, "--file", textFile, "--write-media", mp3], 90000);
+  await run(cli, ["--voice", voice, `--rate=${EDGE_RATE}`, "--file", textFile, "--write-media", mp3], 90000);
   const buffer = await readFile(mp3);
   if (buffer.length < 1000) throw new Error("Edge TTS boş ses döndürdü");
   return { file: mp3, words: [] as RawWord[] };
@@ -221,10 +227,14 @@ export async function synthesizeBulletin(input: {
   bulletinId: string;
   segments: ScriptSegment[];
   prefer?: TtsProvider;
+  /** Spikerle eşleşen ses cinsiyeti; varsayılan kadın. */
+  gender?: VoiceGender;
 }): Promise<TtsResult> {
   await mkdir(UPLOAD_DIR, { recursive: true });
   const tmp = await mkdtemp(path.join(os.tmpdir(), "bulten-tts-"));
   const warnings: string[] = [];
+  const gender: VoiceGender = input.gender || "female";
+  const edgeVoice = EDGE_VOICES[gender];
   try {
     const python = await findPython();
     const cli = await findEdgeCli();
@@ -232,8 +242,8 @@ export async function synthesizeBulletin(input: {
 
     type Engine = { provider: TtsProvider; voice: string; fn: (text: string, name: string) => Promise<{ file: string; words: RawWord[] }> };
     const engines: Engine[] = [];
-    if (python) engines.push({ provider: "edge", voice: EDGE_VOICE, fn: (text, name) => synthesizeEdgePython(python, text, tmp, name) });
-    if (cli) engines.push({ provider: "edge", voice: EDGE_VOICE, fn: (text, name) => synthesizeEdgeCli(cli, text, tmp, name) });
+    if (python) engines.push({ provider: "edge", voice: edgeVoice, fn: (text, name) => synthesizeEdgePython(python, edgeVoice, text, tmp, name) });
+    if (cli) engines.push({ provider: "edge", voice: edgeVoice, fn: (text, name) => synthesizeEdgeCli(cli, edgeVoice, text, tmp, name) });
     if (piper) engines.push({ provider: "piper", voice: PIPER_DEFAULT_VOICE, fn: (text, name) => synthesizePiper(piper, text, tmp, name) });
     if (input.prefer === "piper") engines.sort((a, b) => (a.provider === "piper" ? -1 : b.provider === "piper" ? 1 : 0));
 
@@ -276,7 +286,11 @@ export async function synthesizeBulletin(input: {
           warnings.push("Edge TTS kelime zamanları alınamadı (python edge_tts modülü yok); altyazı zamanları tahmini.");
         }
         if (engine.provider === "piper") {
-          warnings.push("Ana ses (Edge) çalışmadı, yedek Piper sesi kullanıldı; altyazı zamanları tahmini.");
+          warnings.push(
+            gender === "female"
+              ? "Ana ses (Edge) çalışmadı, yedek Piper (erkek) sesi kullanıldı; altyazı zamanları tahmini."
+              : "Edge çalışmadı, yedek Piper sesi kullanıldı; altyazı zamanları tahmini.",
+          );
         }
         return {
           provider: engine.provider,

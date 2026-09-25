@@ -20,6 +20,7 @@ export type ComposeResult = {
   coverPath: string;
   duration: number;
   brollKinds: string[];
+  withAnchor: boolean;
 };
 
 function ffPath(file: string) {
@@ -34,6 +35,26 @@ function imageChain(index: number, width: number, height: number, durationSec: n
     `[${index}:v]scale=${width * 2}:${height * 2}:force_original_aspect_ratio=increase,crop=${width * 2}:${height * 2},` +
     `zoompan=z='${zoom}':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${width}x${height}:fps=${FPS},` +
     `trim=duration=${durationSec.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p`
+  );
+}
+
+/** Haber segmentlerinde spiker PiP kutusu (b-roll sağ alt köşesi). */
+export const PIP = {
+  width: 300,
+  height: 400,
+  border: 3,
+  borderColor: "#d4a017",
+  left: BROLL.left + BROLL.width - 300 - 2 * 3 - 20,
+  top: BROLL.top + BROLL.height - 400 - 2 * 3 - 20,
+};
+
+/** Spiker akışından belirli bir zaman aralığını alıp verilen kutuya sığdırır. */
+function anchorSegmentChain(startSec: number, durationSec: number, width: number, height: number) {
+  const end = startSec + durationSec;
+  return (
+    `trim=start=${startSec.toFixed(3)}:end=${end.toFixed(3)},setpts=PTS-STARTPTS,` +
+    `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},` +
+    `tpad=stop_mode=clone:stop_duration=${durationSec.toFixed(3)},trim=duration=${durationSec.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p`
   );
 }
 
@@ -55,6 +76,9 @@ export async function composeBulletinVideo(input: {
   audioDuration: number;
   words: WordTiming[];
   segments: SegmentTiming[];
+  /** Dudak senkronlu spiker videosu (ses zaman çizgisiyle hizalı). Yoksa marka kartı kullanılır. */
+  anchorVideoPath?: string;
+  anchorName?: string;
 }): Promise<ComposeResult> {
   if (!(await ffmpegAvailable())) {
     throw new Error("ffmpeg yok, bülten videosu üretilemedi. Sunucuya ffmpeg kur.");
@@ -65,6 +89,8 @@ export async function composeBulletinVideo(input: {
     const identity = withIdentityDefaults(input.workspace);
     const longDate = turkishLongDate(input.date);
     const host = siteHost(input.workspace.siteUrl || "");
+    const anchorFile = input.anchorVideoPath ? absolutePublicFile(input.anchorVideoPath) : "";
+    const withAnchor = Boolean(anchorFile);
 
     // Segment süreleri: bir sonraki segmentin başlangıcına kadar (boşluk dahil)
     const total = Math.max(input.audioDuration, input.segments[input.segments.length - 1]?.end || 0);
@@ -78,16 +104,32 @@ export async function composeBulletinVideo(input: {
     const brollKinds: string[] = [];
     let imageToggle = 0;
 
+    // Spiker videosu tüm segmentler için tek girdi; her segment kendi zaman aralığını alır.
+    // Girdi sırası: [segment kaynakları...] [çerçeve] [ses] [spiker]
+    const anchorChains: string[] = [];
+    let inputCount = 0;
+
     for (let i = 0; i < input.segments.length; i += 1) {
       const segment = input.segments[i];
       const duration = durations[i];
       if (segment.kind === "intro" || segment.kind === "outro") {
+        if (withAnchor) {
+          // Spiker tam pencere; kaynak girdi yok, spiker akışı sonradan bağlanır.
+          chains.push(`color=c=black:s=${STORY_SIZE.width}x${STORY_SIZE.height}:r=${FPS}:d=${duration.toFixed(3)}[bg${i}]`);
+          anchorChains.push(
+            `[an${i}]${anchorSegmentChain(segment.start, duration, CARD.width, CARD.height)}[av${i}]`,
+            `[bg${i}][av${i}]overlay=${CARD.left}:${CARD.top}:shortest=1[f${i}]`,
+          );
+          brollKinds.push("spiker");
+          continue;
+        }
         const png =
           segment.kind === "intro" ? await introCard(identity.brand, longDate) : await outroCard(identity.brand, host);
         const file = path.join(tmp, `${segment.kind}.png`);
         await writeFile(file, png);
         inputs.push("-framerate", String(FPS), "-i", file);
-        chains.push(`${imageChain(i, CARD.width, CARD.height, duration, segment.kind === "intro")}[v${i}]`);
+        chains.push(`${imageChain(inputCount, CARD.width, CARD.height, duration, segment.kind === "intro")}[v${i}]`);
+        inputCount += 1;
         chains.push(`color=c=black:s=${STORY_SIZE.width}x${STORY_SIZE.height}:r=${FPS}:d=${duration.toFixed(3)}[bg${i}]`);
         chains.push(`[bg${i}][v${i}]overlay=${CARD.left}:${CARD.top}:shortest=1[f${i}]`);
         brollKinds.push("kart");
@@ -97,29 +139,58 @@ export async function composeBulletinVideo(input: {
       const broll = draft ? await brollForDraft(draft) : null;
       if (broll?.kind === "video") {
         inputs.push("-i", broll.file);
-        chains.push(`${videoChain(i, BROLL.width, BROLL.height, duration)}[v${i}]`);
+        chains.push(`${videoChain(inputCount, BROLL.width, BROLL.height, duration)}[v${i}]`);
         brollKinds.push("video");
       } else {
         const file = path.join(tmp, `broll-${i}.jpg`);
         await writeFile(file, broll?.buffer || Buffer.alloc(0));
         inputs.push("-framerate", String(FPS), "-i", file);
-        chains.push(`${imageChain(i, BROLL.width, BROLL.height, duration, imageToggle % 2 === 0)}[v${i}]`);
+        chains.push(`${imageChain(inputCount, BROLL.width, BROLL.height, duration, imageToggle % 2 === 0)}[v${i}]`);
         imageToggle += 1;
         brollKinds.push("görsel");
       }
+      inputCount += 1;
       chains.push(`color=c=black:s=${STORY_SIZE.width}x${STORY_SIZE.height}:r=${FPS}:d=${duration.toFixed(3)}[bg${i}]`);
-      chains.push(`[bg${i}][v${i}]overlay=${BROLL.left}:${BROLL.top}:shortest=1[f${i}]`);
+      if (withAnchor) {
+        // b-roll + sağ altta PiP spiker
+        chains.push(`[bg${i}][v${i}]overlay=${BROLL.left}:${BROLL.top}:shortest=1[fb${i}]`);
+        anchorChains.push(
+          `[an${i}]${anchorSegmentChain(segment.start, duration, PIP.width, PIP.height)},pad=${PIP.width + 2 * PIP.border}:${PIP.height + 2 * PIP.border}:${PIP.border}:${PIP.border}:color=${PIP.borderColor}[av${i}]`,
+          `[fb${i}][av${i}]overlay=${PIP.left}:${PIP.top}[f${i}]`,
+        );
+      } else {
+        chains.push(`[bg${i}][v${i}]overlay=${BROLL.left}:${BROLL.top}:shortest=1[f${i}]`);
+      }
     }
 
-    const frameIndex = input.segments.length;
+    const frameIndex = inputCount;
     const audioIndex = frameIndex + 1;
+    const anchorIndex = audioIndex + 1;
     const overlay = await buildFrameOverlay("story", `Akşam Bülteni · ${longDate}`);
     const overlayFile = path.join(tmp, "frame.png");
     await writeFile(overlayFile, overlay);
     inputs.push("-i", overlayFile);
     inputs.push("-i", absolutePublicFile(input.audioPath));
+    if (withAnchor) {
+      inputs.push("-i", anchorFile);
+      const outs = input.segments.map((_, i) => `[an${i}]`).join("");
+      chains.push(`[${anchorIndex}:v]fps=${FPS},format=yuv420p,split=${input.segments.length}${outs}`);
+      chains.push(...anchorChains);
+    }
 
-    const ass = buildBulletinAss({ script: input.script, words: input.words, segments: input.segments, totalDuration: total });
+    const ass = buildBulletinAss({
+      script: input.script,
+      words: input.words,
+      segments: input.segments,
+      totalDuration: total,
+      labels: withAnchor
+        ? {
+            intro: `${identity.brand} · Akşam Bülteni · ${longDate}`,
+            outro: host ? `Detaylar: ${host}` : identity.brand,
+            anchor: input.anchorName || "",
+          }
+        : undefined,
+    });
     await writeFile(path.join(tmp, "subs.ass"), ass, "utf8");
 
     const concatInputs = input.segments.map((_, i) => `[f${i}]`).join("");
@@ -172,6 +243,7 @@ export async function composeBulletinVideo(input: {
       coverPath: `/uploads/${coverName}`,
       duration: check.duration,
       brollKinds,
+      withAnchor,
     };
   } finally {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
