@@ -8,7 +8,7 @@ Kullanım (proje kökünde):
 
 Gerekli: `pip install paramiko` ve VDS_PASS (sunucu root parolası) veya VDS_KEY (özel anahtar dosyası).
   PowerShell:  $env:VDS_PASS = '...'; python scripts/deploy.py --check
-  Anahtarla:   $env:VDS_KEY = "$env:USERPROFILE\.ssh\otomasyon_vds"; python scripts/deploy.py --check
+  Anahtarla:   $env:VDS_KEY = "$env:USERPROFILE/.ssh/otomasyon_vds"; python scripts/deploy.py --check
   (VDS_KEY verilmezse ~/.ssh/otomasyon_vds varsa otomatik kullanılır.)
 
 Neyi kıyaslar: app/, components/, lib/, scripts/, prisma/schema.prisma, public/brand/,
