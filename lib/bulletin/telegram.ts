@@ -42,7 +42,22 @@ export function voiceLabel(provider: string, voice: string) {
   return `Edge${short ? ` (${short})` : ""}`;
 }
 
-export function bulletinSummaryText(bulletin: Bulletin, script: BulletinScript, head: string, anchorName = "") {
+export function anchorNameFor(
+  provider: string,
+  workspace: Pick<Workspace, "anchorPrimaryName" | "anchorSecondaryName">,
+) {
+  if (provider === "kaggle") return workspace.anchorPrimaryName;
+  if (provider === "wav2lip") return workspace.anchorSecondaryName;
+  return "";
+}
+
+export function bulletinSummaryText(
+  bulletin: Bulletin,
+  script: BulletinScript,
+  head: string,
+  workspace?: Pick<Workspace, "anchorPrimaryName" | "anchorSecondaryName">,
+) {
+  const anchorName = workspace ? anchorNameFor(bulletin.avatarProvider, workspace) : "";
   const lines = script.items.map((item, index) => `${index + 1}. ${item.headline || item.line1}`);
   const meta = [
     bulletin.ttsProvider ? `Ses: ${voiceLabel(bulletin.ttsProvider, bulletin.voice)}` : "",
@@ -68,7 +83,7 @@ export async function sendBulletinForApproval(
 ) {
   const target = telegramTarget(workspace);
   if (!target) return { ok: false as const, messageId: "", error: "Telegram bağlı değil" };
-  const caption = bulletinSummaryText(bulletin, script, head, workspace.anchorSecondaryName);
+  const caption = bulletinSummaryText(bulletin, script, head, workspace);
   const keyboard = bulletinKeyboard(bulletin.id);
   const file = bulletin.finalVideoPath ? await readVideoFile(bulletin.finalVideoPath).catch(() => null) : null;
   if (file?.length && file.length < MAX_TELEGRAM_VIDEO) {

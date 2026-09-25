@@ -1,6 +1,8 @@
 import { access, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
+import sharp from "sharp";
+import { publicOrigin } from "@/lib/social-publish";
 import { absolutePublicFile, probe, requireFfmpeg, resolveBinary, run } from "@/lib/video";
 
 /** Baz spiker videoları: public/brand/anchor/{workspaceId}-secondary.mp4 (+ .faces.json) */
@@ -11,7 +13,8 @@ const BASE_FPS = 25;
 const BASE_MAX_SECONDS = 60;
 const INSTALL_CACHE_MS = 10 * 60 * 1000;
 
-export type AnchorRole = "secondary";
+/** primary: ana kadın spiker (Kaggle, referans görsel). secondary: yedek erkek spiker (Wav2Lip, baz video). */
+export type AnchorRole = "primary" | "secondary";
 
 export type Wav2LipInstall = {
   ok: boolean;
@@ -21,6 +24,8 @@ export type Wav2LipInstall = {
   checkpoint: string;
 };
 
+export type KaggleReadiness = { ok: boolean; missing: string[] };
+
 export type AnchorStatus = {
   baseVideo: { exists: boolean; path: string; duration: number; width: number; height: number };
   facesCached: boolean;
@@ -28,8 +33,53 @@ export type AnchorStatus = {
   preparing: boolean;
   prepareError: string;
   prepareInfo: string;
+  /** Yedek (Wav2Lip) spiker kullanılabilir mi */
   ready: boolean;
+  primary: { exists: boolean; url: string };
+  kaggle: KaggleReadiness;
 };
+
+export function primaryImagePath(workspaceId: string) {
+  return path.join(ANCHOR_DIR, `${workspaceId}-primary.jpg`);
+}
+
+export function primaryImageUrl(workspaceId: string) {
+  return `/brand/anchor/${workspaceId}-primary.jpg`;
+}
+
+/** Referans yüz görselini en fazla 1024 px jpeg olarak kaydeder. */
+export async function savePrimaryImage(workspaceId: string, buffer: Buffer) {
+  await mkdir(ANCHOR_DIR, { recursive: true });
+  const meta = await sharp(buffer).rotate().metadata();
+  if ((meta.width || 0) < 256 || (meta.height || 0) < 256) {
+    throw new Error("Referans görsel en az 256x256 olmalı; yüz net ve kameraya dönük bir portre yükle.");
+  }
+  const jpeg = await sharp(buffer)
+    .rotate()
+    .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 92 })
+    .toBuffer();
+  await writeFile(primaryImagePath(workspaceId), jpeg);
+  return primaryImageUrl(workspaceId);
+}
+
+export async function removePrimaryImage(workspaceId: string) {
+  await rm(primaryImagePath(workspaceId), { force: true }).catch(() => undefined);
+}
+
+export function publicOriginIsHttps() {
+  const origin = publicOrigin();
+  return /^https:\/\//i.test(origin) && !/localhost|127\.0\.0\.1/i.test(origin);
+}
+
+/** Kaggle ana spiker için ön koşullar: iş anahtarı, referans görsel, genel HTTPS panel adresi. */
+export async function kaggleReadiness(workspaceId: string, kaggleJobToken: string): Promise<KaggleReadiness> {
+  const missing: string[] = [];
+  if (!kaggleJobToken.trim()) missing.push("Kaggle iş anahtarı üretilmemiş (Yapay zeka API → Akşam bülteni)");
+  if (!(await exists(primaryImagePath(workspaceId)))) missing.push("Ana spiker referans görseli yüklenmemiş");
+  if (!publicOriginIsHttps()) missing.push("NEXT_PUBLIC_APP_URL genel HTTPS değil; Kaggle panele ulaşamaz");
+  return { ok: missing.length === 0, missing };
+}
 
 const prepareState = new Map<string, { preparing: boolean; error: string; info: string }>();
 let installCache: { at: number; value: Wav2LipInstall } | null = null;
@@ -122,7 +172,7 @@ async function probeDims(file: string) {
   };
 }
 
-export async function anchorStatus(workspaceId: string): Promise<AnchorStatus> {
+export async function anchorStatus(workspaceId: string, kaggleJobToken = ""): Promise<AnchorStatus> {
   const base = anchorBasePath(workspaceId);
   const baseExists = await exists(base);
   let dims = { width: 0, height: 0, duration: 0 };
@@ -130,6 +180,7 @@ export async function anchorStatus(workspaceId: string): Promise<AnchorStatus> {
   const facesCached = await exists(anchorFacesPath(workspaceId));
   const wav2lip = await wav2lipInstall();
   const state = prepareState.get(workspaceId) || { preparing: false, error: "", info: "" };
+  const primaryExists = await exists(primaryImagePath(workspaceId));
   return {
     baseVideo: { exists: baseExists, path: baseExists ? anchorPublicUrl(workspaceId) : "", ...dims },
     facesCached,
@@ -138,6 +189,8 @@ export async function anchorStatus(workspaceId: string): Promise<AnchorStatus> {
     prepareError: state.error,
     prepareInfo: state.info,
     ready: baseExists && facesCached && wav2lip.ok && !state.preparing,
+    primary: { exists: primaryExists, url: primaryExists ? primaryImageUrl(workspaceId) : "" },
+    kaggle: await kaggleReadiness(workspaceId, kaggleJobToken),
   };
 }
 

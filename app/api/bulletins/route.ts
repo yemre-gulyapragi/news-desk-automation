@@ -44,6 +44,7 @@ export async function GET(request: Request) {
       bulletinNewsCount: workspace.bulletinNewsCount,
       bulletinDurationSec: workspace.bulletinDurationSec,
       bulletinAnchorMode: workspace.bulletinAnchorMode,
+      anchorPrimaryName: workspace.anchorPrimaryName,
       anchorSecondaryName: workspace.anchorSecondaryName,
       hasTelegram: Boolean(workspace.telegramBotToken && workspace.telegramChatId),
     },

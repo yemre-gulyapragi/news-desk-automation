@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { newJobToken } from "@/lib/bulletin/jobs";
 import { prisma } from "@/lib/db";
 import { withIdentityDefaults } from "@/lib/prompt";
 import { probeSiteEndpoint } from "@/lib/site-publish";
@@ -123,15 +124,23 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         typeof body.bulletinAutoPublish === "boolean" ? body.bulletinAutoPublish : workspace.bulletinAutoPublish,
       bulletinNewsCount: clampInt(body.bulletinNewsCount, workspace.bulletinNewsCount, 3, 8),
       bulletinDurationSec: clampInt(body.bulletinDurationSec, workspace.bulletinDurationSec, 30, 90),
-      bulletinAnchorMode: ["auto", "none", "wav2lip"].includes(String(body.bulletinAnchorMode))
+      bulletinAnchorMode: ["auto", "none", "wav2lip", "kaggle"].includes(String(body.bulletinAnchorMode))
         ? String(body.bulletinAnchorMode)
         : workspace.bulletinAnchorMode,
       anchorPrimaryName: String(body.anchorPrimaryName ?? workspace.anchorPrimaryName),
       anchorSecondaryName: String(body.anchorSecondaryName ?? workspace.anchorSecondaryName),
       kaggleJobToken:
-        body.kaggleJobToken && body.kaggleJobToken !== "••••••••" ? String(body.kaggleJobToken) : workspace.kaggleJobToken,
+        body.kaggleJobToken === "yeni"
+          ? newJobToken()
+          : body.kaggleJobToken === "sil"
+            ? ""
+            : body.kaggleJobToken && body.kaggleJobToken !== "••••••••"
+              ? String(body.kaggleJobToken)
+              : workspace.kaggleJobToken,
     },
   });
+  // Yeni üretilen anahtar yalnızca bu yanıtta düz metin döner.
+  const kaggleJobTokenPlain = body.kaggleJobToken === "yeni" ? updated.kaggleJobToken : "";
   let siteError = "";
   if (updated.siteUrl.trim()) {
     const probe = await probeSiteEndpoint(updated.siteUrl);
@@ -174,6 +183,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     lastIngestAt: updated.lastIngestAt,
     lastIngestSummary: updated.lastIngestSummary,
     ...bulletinFields(updated),
+    kaggleJobTokenPlain,
     telegramError,
     siteError,
   });

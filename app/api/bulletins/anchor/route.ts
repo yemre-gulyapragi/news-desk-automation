@@ -5,27 +5,33 @@ import {
   prepareAnchorBase,
   rebuildAnchorFaces,
   removeAnchorBase,
+  removePrimaryImage,
   saveAnchorUpload,
+  savePrimaryImage,
 } from "@/lib/bulletin/anchor";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 async function workspaceOr404(workspaceId: string) {
   if (!workspaceId) return null;
-  return prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true } });
+  return prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true, kaggleJobToken: true } });
 }
 
 export async function GET(request: Request) {
   const workspaceId = new URL(request.url).searchParams.get("workspaceId") || "";
   const workspace = await workspaceOr404(workspaceId);
   if (!workspace) return NextResponse.json({ error: "İş akışı bulunamadı" }, { status: 404 });
-  return NextResponse.json(await anchorStatus(workspace.id));
+  return NextResponse.json(await anchorStatus(workspace.id, workspace.kaggleJobToken));
 }
 
-/** Baz spiker videosu yükle (multipart: workspaceId, video) veya yalnızca yüz önbelleğini yeniden üret (JSON: action=faces). */
+/**
+ * Yedek spiker baz videosu yükle (multipart: workspaceId, video), ana spiker referans görseli yükle
+ * (multipart: workspaceId, role=primary, image) veya yalnızca yüz önbelleğini yeniden üret (JSON: action=faces).
+ */
 export async function POST(request: Request) {
   const type = request.headers.get("content-type") || "";
   if (type.includes("application/json")) {
@@ -45,6 +51,21 @@ export async function POST(request: Request) {
   if (!form) return NextResponse.json({ error: "Form okunamadı" }, { status: 400 });
   const workspace = await workspaceOr404(String(form.get("workspaceId") || ""));
   if (!workspace) return NextResponse.json({ error: "İş akışı bulunamadı" }, { status: 404 });
+
+  if (String(form.get("role") || "") === "primary") {
+    const image = form.get("image");
+    if (!(image instanceof File) || !image.size) {
+      return NextResponse.json({ error: "Görsel dosyası seçilmedi" }, { status: 400 });
+    }
+    if (image.size > MAX_IMAGE_BYTES) return NextResponse.json({ error: "Görsel 20 MB'tan büyük" }, { status: 400 });
+    try {
+      const url = await savePrimaryImage(workspace.id, Buffer.from(await image.arrayBuffer()));
+      return NextResponse.json({ ok: true, url });
+    } catch (error) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : "Görsel kaydedilemedi" }, { status: 400 });
+    }
+  }
+
   const file = form.get("video");
   if (!(file instanceof File) || !file.size) {
     return NextResponse.json({ error: "Video dosyası seçilmedi" }, { status: 400 });
@@ -62,9 +83,11 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const workspaceId = new URL(request.url).searchParams.get("workspaceId") || "";
+  const url = new URL(request.url);
+  const workspaceId = url.searchParams.get("workspaceId") || "";
   const workspace = await workspaceOr404(workspaceId);
   if (!workspace) return NextResponse.json({ error: "İş akışı bulunamadı" }, { status: 404 });
-  await removeAnchorBase(workspace.id);
+  if (url.searchParams.get("role") === "primary") await removePrimaryImage(workspace.id);
+  else await removeAnchorBase(workspace.id);
   return NextResponse.json({ ok: true });
 }

@@ -66,6 +66,8 @@ export default function AiPage() {
   const [bulletinNewsCount, setBulletinNewsCount] = useState(5);
   const [bulletinDurationSec, setBulletinDurationSec] = useState(45);
   const [bulletinAnchorMode, setBulletinAnchorMode] = useState("auto");
+  const [hasKaggleJobToken, setHasKaggleJobToken] = useState(false);
+  const [kaggleTokenPlain, setKaggleTokenPlain] = useState("");
   const [anchorPrimaryName, setAnchorPrimaryName] = useState("");
   const [anchorSecondaryName, setAnchorSecondaryName] = useState("");
 
@@ -104,6 +106,7 @@ export default function AiPage() {
     setBulletinNewsCount(identity.bulletinNewsCount || 5);
     setBulletinDurationSec(identity.bulletinDurationSec || 45);
     setBulletinAnchorMode(identity.bulletinAnchorMode || "auto");
+    setHasKaggleJobToken(Boolean(identity.hasKaggleJobToken));
     setAnchorPrimaryName(identity.anchorPrimaryName || "");
     setAnchorSecondaryName(identity.anchorSecondaryName || "");
     const settings = await settingsResponse.json();
@@ -159,6 +162,22 @@ export default function AiPage() {
     else if (saved.telegramUsername) setMessage(`Kaydedildi. Telegram’da @${saved.telegramUsername} bota /start yaz.`);
     else if (telegramBotToken) setMessage("Kaydedildi. Şimdi bota Telegram’dan /start yaz.");
     else setMessage("Kaydedildi. Onaylanan haberler site ve bağlı sosyal hesaplara gider.");
+  }
+
+  async function kaggleToken(action: "yeni" | "sil") {
+    const response = await fetch(`/api/workflows/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kaggleJobToken: action }),
+    });
+    const saved = await response.json();
+    if (!response.ok) {
+      setMessage(saved.error || "Anahtar işlemi başarısız");
+      return;
+    }
+    setHasKaggleJobToken(Boolean(saved.hasKaggleJobToken));
+    setKaggleTokenPlain(saved.kaggleJobTokenPlain || "");
+    setMessage(action === "yeni" ? "Yeni Kaggle iş anahtarı üretildi; aşağıdan kopyala, bir daha gösterilmez." : "Kaggle iş anahtarı silindi.");
   }
 
   async function add(event: React.FormEvent) {
@@ -361,7 +380,7 @@ export default function AiPage() {
             />
           </label>
           <label className="grid gap-1 text-sm">
-            Yedek spikere geçiş (dk, Faz 3)
+            Ana spiker gelmezse yedeğe geçiş (yayına kaç dk kala)
             <input
               className="field"
               type="number"
@@ -402,13 +421,14 @@ export default function AiPage() {
           <label className="grid gap-1 text-sm">
             Spiker
             <select className="field" value={bulletinAnchorMode} onChange={(e) => setBulletinAnchorMode(e.target.value)}>
-              <option value="auto">Otomatik — hazırsa yedek erkek spiker, değilse marka kartı</option>
+              <option value="auto">Otomatik — ana kadın spiker (Kaggle), gelmezse yedek erkek, o da yoksa marka kartı</option>
+              <option value="kaggle">Ana kadın spiker (Kaggle GPU); gelmezse yedek</option>
               <option value="wav2lip">Yedek erkek spiker (Wav2Lip)</option>
               <option value="none">Yok — marka kartı</option>
             </select>
           </label>
           <label className="grid gap-1 text-sm">
-            Ana spiker adı (Faz 3)
+            Ana spiker adı (ekranda görünür)
             <input className="field" value={anchorPrimaryName} onChange={(e) => setAnchorPrimaryName(e.target.value)} placeholder="Kadın spiker" />
           </label>
           <label className="grid gap-1 text-sm">
@@ -416,9 +436,38 @@ export default function AiPage() {
             <input className="field" value={anchorSecondaryName} onChange={(e) => setAnchorSecondaryName(e.target.value)} placeholder="Erkek spiker" />
           </label>
         </div>
+        <div className="rounded-xl border border-line p-3">
+          <p className="text-sm font-medium">Kaggle iş anahtarı</p>
+          <p className="mt-1 text-xs text-muted">
+            Zamanlanmış Kaggle not defteri bu anahtarla iş kuyruğunu çeker ve spiker videosunu yükler. Kurulum: scripts/kaggle-anchor-notebook.md.
+            Durum: {hasKaggleJobToken ? "anahtar tanımlı" : "anahtar yok"}.
+          </p>
+          {kaggleTokenPlain ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <code className="field flex-1 select-all break-all text-xs">{kaggleTokenPlain}</code>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => navigator.clipboard?.writeText(kaggleTokenPlain).catch(() => undefined)}
+              >
+                Kopyala
+              </button>
+            </div>
+          ) : null}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button className="btn" type="button" onClick={() => kaggleToken("yeni")}>
+              {hasKaggleJobToken ? "Anahtarı yenile" : "Anahtar üret"}
+            </button>
+            {hasKaggleJobToken ? (
+              <button className="btn-danger btn" type="button" onClick={() => kaggleToken("sil")}>
+                Anahtarı sil
+              </button>
+            ) : null}
+          </div>
+        </div>
         <p className="text-xs text-muted">
-          Ses spikerle eşleşir: spikersizde Edge tr-TR-EmelNeural (kadın), yedek spikerde tr-TR-AhmetNeural (erkek); ikisinde de +%10 hız, yedek Piper.
-          Baz spiker videosu ve Wav2Lip kurulumu Bülten sayfasındaki Yedek spiker kartından yönetilir.
+          Ses spikerle eşleşir: ana spiker ve spikersizde Edge tr-TR-EmelNeural (kadın), yedek spikerde tr-TR-AhmetNeural (erkek); +%10 hız, yedek Piper.
+          Ana spiker yayına {bulletinFallbackMinutes} dk kala gelmezse yedeğe geçilir. Referans görsel, baz video ve Wav2Lip kurulumu Bülten sayfasındaki spiker kartlarından yönetilir.
         </p>
         <button className="btn-accent btn" type="button" onClick={saveIdentity}>
           Bülten ayarlarını kaydet

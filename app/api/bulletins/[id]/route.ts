@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import {
   approveBulletin,
+  fallbackNow,
   regenerateBulletin,
   rejectBulletin,
   replaceBulletinDraft,
@@ -48,6 +49,9 @@ export async function PATCH(request: Request, { params }: Params) {
         break;
       case "replaceDraft":
         updated = await replaceBulletinDraft(id, String(body.fromDraftId || ""), String(body.toDraftId || ""), background);
+        break;
+      case "fallback":
+        updated = await fallbackNow(id, background);
         break;
       case "approve":
         updated = await approveBulletin(id);
