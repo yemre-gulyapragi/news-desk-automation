@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import type { BulletinDraft } from "@/lib/bulletin/select";
 import { STORY_PHOTO } from "@/lib/frame";
-import { isPlaceholderAsset, isSocialPhotoAsset, isTopicAsset } from "@/lib/images";
+import { ensureSourcePhoto, isSocialPhotoAsset } from "@/lib/images";
 import { jpegFromAsset } from "@/lib/jpeg";
 import { isVideoAsset, probe, resolveLocalVideoPath } from "@/lib/video";
 
@@ -92,7 +92,10 @@ export async function fallbackBroll(sourceName: string) {
 
 export type BrollSource = { kind: "image"; buffer: Buffer } | { kind: "video"; file: string; duration: number };
 
-/** Haber için b-roll: önce yerel kaynak videosu, sonra kaynak fotoğrafı, sonra konu görseli. */
+/**
+ * Haber için b-roll: yalnızca haberin kendi videosu veya kendi fotoğrafı (kaynak haberden ya da elle yüklenen).
+ * Stok/konu görseli asla kullanılmaz; hiçbiri yoksa koyu kart.
+ */
 export async function brollForDraft(draft: BulletinDraft): Promise<BrollSource> {
   const video = draft.assets.find(
     (item) => isVideoAsset(item) && !/Ornek (hikaye|video)/i.test(item.reason) && !/^https?:\/\//i.test(item.path),
@@ -108,9 +111,13 @@ export async function brollForDraft(draft: BulletinDraft): Promise<BrollSource> 
       // görsele düş
     }
   }
-  const photo =
-    draft.assets.find(isSocialPhotoAsset) ||
-    draft.assets.find((item) => isTopicAsset(item) && !isPlaceholderAsset(item));
+  let assets = draft.assets;
+  if (!assets.some(isSocialPhotoAsset)) {
+    // Kaynak haberdeki fotoğraf henüz çekilmemişse bir kez dene
+    const refreshed = await ensureSourcePhoto(draft.id).catch(() => null);
+    if (refreshed?.assets) assets = refreshed.assets;
+  }
+  const photo = assets.find(isSocialPhotoAsset);
   if (photo) {
     const jpeg = await jpegFromAsset(photo, draft.sourceUrl || "", { preserve: true }).catch(() => null);
     if (jpeg) return { kind: "image", buffer: jpeg };
