@@ -6,8 +6,10 @@ Kullanım (proje kökünde):
   python scripts/deploy.py              # farklı/eksik dosyaları yükle, build al, pm2 restart
   python scripts/deploy.py --no-build   # sadece dosyaları yükle (public/brand gibi statik işler için)
 
-Gerekli: `pip install paramiko` ve VDS_PASS ortam değişkeni (sunucu root parolası).
+Gerekli: `pip install paramiko` ve VDS_PASS (sunucu root parolası) veya VDS_KEY (özel anahtar dosyası).
   PowerShell:  $env:VDS_PASS = '...'; python scripts/deploy.py --check
+  Anahtarla:   $env:VDS_KEY = "$env:USERPROFILE\.ssh\otomasyon_vds"; python scripts/deploy.py --check
+  (VDS_KEY verilmezse ~/.ssh/otomasyon_vds varsa otomatik kullanılır.)
 
 Neyi kıyaslar: app/, components/, lib/, scripts/, prisma/schema.prisma, public/brand/,
 package.json, next.config.ts, tsconfig.json, postcss.config.mjs, eslint.config.mjs, vercel.json.
@@ -156,8 +158,10 @@ def main():
     args = ap.parse_args()
 
     password = os.environ.get("VDS_PASS", "")
-    if not password:
-        print("VDS_PASS ortam değişkeni boş. PowerShell: $env:VDS_PASS = '...'")
+    key_file = os.environ.get("VDS_KEY", "") or str(Path.home() / ".ssh" / "otomasyon_vds")
+    use_key = os.path.isfile(key_file)
+    if not password and not use_key:
+        print("VDS_PASS boş ve anahtar yok. PowerShell: $env:VDS_PASS = '...'  veya  $env:VDS_KEY = 'anahtar yolu'")
         sys.exit(1)
 
     files = local_files()
@@ -166,7 +170,16 @@ def main():
 
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(HOST, username=USER, password=password, timeout=20, allow_agent=False, look_for_keys=False)
+    if use_key:
+        try:
+            client.connect(HOST, username=USER, key_filename=key_file, timeout=20, allow_agent=False, look_for_keys=False)
+        except paramiko.AuthenticationException:
+            if not password:
+                print(f"Anahtar kabul edilmedi ({key_file}). Önce açık anahtarı sunucuya ekle veya VDS_PASS ver.")
+                sys.exit(1)
+            client.connect(HOST, username=USER, password=password, timeout=20, allow_agent=False, look_for_keys=False)
+    else:
+        client.connect(HOST, username=USER, password=password, timeout=20, allow_agent=False, look_for_keys=False)
 
     print(f"Sunucu: {USER}@{HOST}:{REMOTE}")
     print("Karşılaştırılıyor...")
