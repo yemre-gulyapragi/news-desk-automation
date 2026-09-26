@@ -75,6 +75,27 @@ function shortHeadline(title: string) {
   return trimDangling(clampWords(trimDangling(title.replace(/\s+/g, " ")), 8).replace(/\.$/, ""));
 }
 
+const PROPER_SUFFIX =
+  /(^|\s)([A-ZÇĞİÖŞÜ][a-zçğıöşü]+) (n?d[ae](?:ki|n)?|n?t[ae]n?|[nsy]?[ıiuü]n?|n[ıiuü]n|y?[ae]|y[ıiuü]|y?l[ae])(?=[\s.,!?;:]|$)/g;
+/** Aynı zamanda bağımsız sözcük olabilen ekler ("Polis de geldi", "ya da"). */
+const AMBIGUOUS_SUFFIX = new Set(["de", "da", "ya", "ye", "a", "e"]);
+
+/**
+ * Model kesme işaretini atlarsa özel isimden sonra ayrı kalan eki geri bitiştirir ("Konya ya" → "Konya'ya").
+ * knownNames (iş akışının yer adları) cümle başında da birleştirilir.
+ */
+export function joinProperSuffixes(text: string, knownNames: Set<string> = new Set()) {
+  return text.replace(PROPER_SUFFIX, (match, lead: string, name: string, suffix: string, offset: number, whole: string) => {
+    if (AMBIGUOUS_SUFFIX.has(suffix) && !knownNames.has(name.toLocaleLowerCase("tr-TR"))) {
+      const before = whole.slice(0, offset + lead.length).trimEnd();
+      const sentenceStart = !before || /[.!?]$/.test(before);
+      const yaDa = /^ d[ae](?=[\s.,!?;:]|$)/.test(whole.slice(offset + match.length));
+      if (sentenceStart || yaDa) return match;
+    }
+    return `${lead}${name}'${suffix}`;
+  });
+}
+
 function ensureSentence(text: string) {
   const clean = text.replace(/\s+/g, " ").trim().replace(/\s*[-–—:;,|]+\s*\.?$/, "");
   if (!clean) return "";
@@ -149,8 +170,9 @@ function systemPrompt(workspace: Workspace, durationSec: number, budget: number)
   return `Sen ${brand} akşam video bülteninin metin yazarısın. Bülten ${durationSec} saniyelik dikey videodur; her haber yaklaşık ${perItem} saniye seslendirilir.
 
 Kesin kurallar:
-1. Her haber için tam iki kısa cümle yaz: line1 manşet cümlesi, line2 tek çarpıcı detay (rakam, isim, yer). İkisi toplam ${Math.max(6, budget - 3)}-${budget} kelime; bu sınırı asla aşma.
-2. Konuşma dili, sade, net; spiker sesli okur. Kısaltma, parantez, tırnak, emoji, link yok. Özel isme gelen eki kesme işaretiyle yaz (Viranşehir'de).
+1. Her haber için tam iki kısa cümle yaz: line1 manşet cümlesi, line2 tek çarpıcı detay (rakam, isim, yer). İkisi toplam ${Math.max(6, budget - 3)}-${budget} kelime; bu sınırı asla aşma. Her cümle yüklemiyle biten tam cümle olsun.
+2. Konuşma dili, sade, net; spiker sesli okur. Kısaltma, parantez, çift tırnak, emoji, link yok.
+2a. Özel isme gelen eki mutlaka kesme işaretiyle bitişik yaz: Viranşehir'de, Konya'ya, Memili'nin. "Konya ya" gibi ayrı yazma.
 3. Sayıları rakamla yaz (35 milyon, 12 kişi). Yabancı kelime yerine Türkçesini kullan.
 4. headline: ekranda görünecek manşet, en fazla 8 kelime, nokta yok.
 5. Uydurma, yorum, abartı yok; yalnızca verilen haberdeki bilgi.
@@ -237,9 +259,20 @@ export async function buildBulletinScript(input: {
   if (!parsed) {
     return { script: fallback, provider: "fallback", warning: "Yapay zeka çıktısı okunamadı; yedek metin kullanıldı." };
   }
+  const knownNames = new Set(
+    input.workspace.topics
+      .split(",")
+      .map((name) => name.trim().toLocaleLowerCase("tr-TR"))
+      .filter(Boolean),
+  );
   const items = input.drafts.map((draft, index) => {
     const match = parsed.items.find((item) => item.draftId === draft.id) || parsed.items[index];
-    return normalizeItem(draft, match, budget);
+    const item = normalizeItem(draft, match, budget);
+    return {
+      ...item,
+      line1: joinProperSuffixes(item.line1, knownNames),
+      line2: joinProperSuffixes(item.line2, knownNames),
+    };
   });
   return { script: { intro, items, outro }, provider: "ai", warning: "" };
 }

@@ -63,6 +63,19 @@ function personKey(draft: { personName: string }) {
   return draft.personName.trim().toLocaleLowerCase("tr-TR");
 }
 
+const EVENT_TYPES: [string, RegExp][] = [
+  ["kavga", /kavga|bıçak|silahlı|pompalı|tüfek|darp|arbede/],
+  ["kaza", /kaza|devrildi|çarpış|çarptı|takla|şarampole/],
+  ["deprem", /deprem|sarsıntı|artçı/],
+  ["yangın", /yangın|alev/],
+];
+
+/** Bültende aynı türden olayın (üç ayrı kavga gibi) yığılmaması için kaba olay türü. */
+function eventType(draft: { title: string }) {
+  const title = draft.title.toLocaleLowerCase("tr-TR");
+  return EVENT_TYPES.find(([, pattern]) => pattern.test(title))?.[0] || "";
+}
+
 export function topicKey(draft: { topicHint: string; title: string }) {
   const hint = tokens(draft.topicHint);
   const source = hint.size ? [...hint] : [...tokens(draft.title)].slice(0, 3);
@@ -128,7 +141,12 @@ async function unpublishedDraftsOn(workspaceId: string, date: string) {
  * Farklı konulardan, kalite skoru en yüksek haberleri sırayla seçer.
  * Aynı konu (topicHint) veya çok benzer başlık ikinci kez alınmaz.
  */
-export function pickDistinct(candidates: BulletinDraft[], count: number, exclude: BulletinDraft[] = []) {
+export function pickDistinct(
+  candidates: BulletinDraft[],
+  count: number,
+  exclude: BulletinDraft[] = [],
+  maxPerEvent = Number.POSITIVE_INFINITY,
+) {
   const sorted = [...candidates].sort((a, b) => {
     const diff = (b.rawItem?.qualityScore || 0) - (a.rawItem?.qualityScore || 0);
     if (diff !== 0) return diff;
@@ -140,6 +158,11 @@ export function pickDistinct(candidates: BulletinDraft[], count: number, exclude
   const usedTitles = exclude.map((item) => tokens(item.title));
   const usedIds = new Set(exclude.map((item) => item.id));
   const usedPeople = new Set(exclude.map(personKey).filter(Boolean));
+  const eventCounts = new Map<string, number>();
+  for (const item of exclude) {
+    const type = eventType(item);
+    if (type) eventCounts.set(type, (eventCounts.get(type) || 0) + 1);
+  }
   for (const draft of sorted) {
     if (picked.length >= count) break;
     if (usedIds.has(draft.id)) continue;
@@ -147,6 +170,8 @@ export function pickDistinct(candidates: BulletinDraft[], count: number, exclude
     if (usedTopics.has(key)) continue;
     const person = personKey(draft);
     if (person && usedPeople.has(person)) continue;
+    const type = eventType(draft);
+    if (type && (eventCounts.get(type) || 0) >= maxPerEvent) continue;
     const titleTokens = tokens(draft.title);
     if (usedTitles.some((used) => similarTitles(used, titleTokens))) continue;
     picked.push(draft);
@@ -154,6 +179,7 @@ export function pickDistinct(candidates: BulletinDraft[], count: number, exclude
     usedTitles.push(titleTokens);
     usedIds.add(draft.id);
     if (person) usedPeople.add(person);
+    if (type) eventCounts.set(type, (eventCounts.get(type) || 0) + 1);
   }
   return picked;
 }
@@ -178,19 +204,32 @@ export async function bulletinCandidates(workspaceId: string, date: string) {
       return true;
     }),
   );
-  return { groups, previousDayGroups: 2, all: groups.flat() };
+  return { groups, all: groups.flat() };
 }
 
+/**
+ * Aşamalar: bugünden her olay türünden 1, sonra 2; ardından dünden; en son sınırsız.
+ * Böylece bugünün çeşitli haberleri, dünün haberinden ve aynı türün tekrarından önce gelir.
+ */
+const SELECTION_STAGES: { groups: number[]; maxPerEvent: number }[] = [
+  { groups: [0, 1], maxPerEvent: 1 },
+  { groups: [0, 1], maxPerEvent: 2 },
+  { groups: [2, 3], maxPerEvent: 2 },
+  { groups: [0, 1, 2, 3], maxPerEvent: Number.POSITIVE_INFINITY },
+];
+
 export async function selectBulletinDrafts(workspaceId: string, date: string, count: number): Promise<SelectResult> {
-  const { groups, previousDayGroups, all } = await bulletinCandidates(workspaceId, date);
+  const { groups, all } = await bulletinCandidates(workspaceId, date);
   const picked: BulletinDraft[] = [];
   let fromPreviousDay = 0;
-  groups.forEach((group, index) => {
-    if (picked.length >= count) return;
-    const extra = pickDistinct(group, count - picked.length, picked);
-    if (index >= previousDayGroups) fromPreviousDay += extra.length;
-    picked.push(...extra);
-  });
+  for (const stage of SELECTION_STAGES) {
+    for (const index of stage.groups) {
+      if (picked.length >= count) break;
+      const extra = pickDistinct(groups[index], count - picked.length, picked, stage.maxPerEvent);
+      if (index >= 2) fromPreviousDay += extra.length;
+      picked.push(...extra);
+    }
+  }
   if (picked.length < count) {
     return {
       ok: false,
