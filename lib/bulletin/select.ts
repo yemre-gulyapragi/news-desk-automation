@@ -1,6 +1,8 @@
 import type { Draft, DraftAsset, RawItem } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { istanbulDayRange, previousDate } from "@/lib/bulletin/time";
+import { isSocialPhotoAsset } from "@/lib/images";
+import { isVideoAsset } from "@/lib/video";
 
 export type BulletinDraft = Draft & { rawItem: RawItem; assets: DraftAsset[] };
 
@@ -79,6 +81,35 @@ async function publishedDraftsOn(workspaceId: string, date: string) {
   return drafts.filter(isPublished);
 }
 
+/** Bülten için anlamsız, liste türü rutin içerikler. */
+const ROUTINE_TITLE = /cenaze ilan|vefat eden|namaz vakit|nöbetçi eczane|güncel akaryakıt fiyat|altın fiyat|döviz kur/i;
+
+function mediaRank(draft: BulletinDraft) {
+  if (draft.assets.some((item) => isVideoAsset(item) && !/Ornek (hikaye|video)/i.test(item.reason))) return 2;
+  if (draft.assets.some(isSocialPhotoAsset)) return 1;
+  return 0;
+}
+
+/**
+ * Yayınlanmış haber yetmezse: o gün gelen, reddedilmemiş taslaklar.
+ * Orijinal videosu olan, sonra orijinal fotoğrafı olan önce gelir. Bülten yine onaydan geçer.
+ */
+async function unpublishedDraftsOn(workspaceId: string, date: string) {
+  const { start, end } = istanbulDayRange(date);
+  const drafts = await prisma.draft.findMany({
+    where: {
+      workspaceId,
+      status: { in: ["pending", "edited", "ready", "publishing"] },
+      rejectReason: "",
+      createdAt: { gte: start, lt: end },
+    },
+    include: { rawItem: true, assets: { orderBy: { createdAt: "desc" } } },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+  });
+  return drafts.filter((draft) => !isPublished(draft) && !ROUTINE_TITLE.test(draft.title));
+}
+
 /**
  * Farklı konulardan, kalite skoru en yüksek haberleri sırayla seçer.
  * Aynı konu (topicHint) veya çok benzer başlık ikinci kez alınmaz.
@@ -86,7 +117,9 @@ async function publishedDraftsOn(workspaceId: string, date: string) {
 export function pickDistinct(candidates: BulletinDraft[], count: number, exclude: BulletinDraft[] = []) {
   const sorted = [...candidates].sort((a, b) => {
     const diff = (b.rawItem?.qualityScore || 0) - (a.rawItem?.qualityScore || 0);
-    return diff !== 0 ? diff : b.updatedAt.getTime() - a.updatedAt.getTime();
+    if (diff !== 0) return diff;
+    const media = mediaRank(b) - mediaRank(a);
+    return media !== 0 ? media : b.updatedAt.getTime() - a.updatedAt.getTime();
   });
   const picked: BulletinDraft[] = [];
   const usedTopics = new Set(exclude.map(topicKey));
@@ -107,31 +140,39 @@ export function pickDistinct(candidates: BulletinDraft[], count: number, exclude
   return picked;
 }
 
-/** Bültende kullanılabilecek tüm adaylar (bugün + önceki gün), kaliteye göre. */
+/**
+ * Bültende kullanılabilecek adaylar, öncelik sırasıyla gruplar halinde:
+ * bugün yayınlanan, bugünün taslakları, dün yayınlanan, dünün taslakları.
+ */
 export async function bulletinCandidates(workspaceId: string, date: string) {
-  const [today, yesterday] = await Promise.all([
+  const prev = previousDate(date);
+  const [today, todayDrafts, yesterday, yesterdayDrafts] = await Promise.all([
     publishedDraftsOn(workspaceId, date),
-    publishedDraftsOn(workspaceId, previousDate(date)),
+    unpublishedDraftsOn(workspaceId, date),
+    publishedDraftsOn(workspaceId, prev),
+    unpublishedDraftsOn(workspaceId, prev),
   ]);
   const seen = new Set<string>();
-  const merged: BulletinDraft[] = [];
-  for (const draft of [...today, ...yesterday]) {
-    if (seen.has(draft.id)) continue;
-    seen.add(draft.id);
-    merged.push(draft);
-  }
-  return { today, yesterday: yesterday.filter((item) => !today.some((t) => t.id === item.id)), all: merged };
+  const groups = [today, todayDrafts, yesterday, yesterdayDrafts].map((group) =>
+    group.filter((draft) => {
+      if (seen.has(draft.id)) return false;
+      seen.add(draft.id);
+      return true;
+    }),
+  );
+  return { groups, previousDayGroups: 2, all: groups.flat() };
 }
 
 export async function selectBulletinDrafts(workspaceId: string, date: string, count: number): Promise<SelectResult> {
-  const { today, yesterday, all } = await bulletinCandidates(workspaceId, date);
-  const picked = pickDistinct(today, count);
+  const { groups, previousDayGroups, all } = await bulletinCandidates(workspaceId, date);
+  const picked: BulletinDraft[] = [];
   let fromPreviousDay = 0;
-  if (picked.length < count) {
-    const extra = pickDistinct(yesterday, count - picked.length, picked);
-    fromPreviousDay = extra.length;
+  groups.forEach((group, index) => {
+    if (picked.length >= count) return;
+    const extra = pickDistinct(group, count - picked.length, picked);
+    if (index >= previousDayGroups) fromPreviousDay += extra.length;
     picked.push(...extra);
-  }
+  });
   if (picked.length < count) {
     return {
       ok: false,
