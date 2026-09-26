@@ -186,7 +186,7 @@ export async function composeBulletinVideo(input: {
       labels: withAnchor
         ? {
             intro: `${identity.brand} · Akşam Bülteni · ${longDate}`,
-            outro: host ? `Detaylar: ${host}` : identity.brand,
+            outro: host ? `Detaylar ${host} sitesinde\nİyi akşamlar` : `${identity.brand}\nİyi akşamlar`,
             anchor: input.anchorName || "",
           }
         : undefined,

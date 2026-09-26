@@ -18,9 +18,10 @@ function escapeXml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function fitFont(text: string, maxWidth: number, preferred: number, min = 36) {
+/** charWidth: harf başına ortalama genişlik (em); kalın DejaVu Sans'ta ~0.66. */
+function fitFont(text: string, maxWidth: number, preferred: number, min = 36, charWidth = 0.58) {
   for (let size = preferred; size >= min; size -= 2) {
-    if (text.length * size * 0.58 <= maxWidth) return size;
+    if (text.length * size * charWidth <= maxWidth) return size;
   }
   return min;
 }
@@ -61,17 +62,18 @@ export async function introCard(brand: string, longDate: string) {
   return sharp(svg).png().toBuffer();
 }
 
-/** Kapanış kartı: "Detaylar {host} sitesinde". */
+/** Kapanış kartı: "Detaylar {host} sitesinde, iyi akşamlar" — videoda tek kez görünür. */
 export async function outroCard(brand: string, host: string) {
-  const hostSize = fitFont(host || brand, CARD.width - 160, 84, 44);
+  const hostSize = fitFont(host || brand, CARD.width - 200, 80, 40, 0.66);
   const mid = CARD.height / 2;
   const svg = cardSvg(
     [
-      line(brand, mid - 240, 44, { fill: GOLD, weight: 600 }),
-      line("Detaylar", mid - 80, 64, { weight: 500 }),
-      line(host || "sitemizde", mid + 40, hostSize),
-      `<rect x="${CARD.width / 2 - 120}" y="${mid + 110}" width="240" height="6" fill="${GOLD}"/>`,
-      line("İyi akşamlar", mid + 220, 56, { weight: 500 }),
+      line(brand, mid - 260, 44, { fill: GOLD, weight: 600 }),
+      line("Detaylar", mid - 110, 60, { weight: 500 }),
+      line(host || "sitemizde", mid, hostSize),
+      line(host ? "sitesinde" : "", mid + 90, 60, { weight: 500 }),
+      `<rect x="${CARD.width / 2 - 120}" y="${mid + 150}" width="240" height="6" fill="${GOLD}"/>`,
+      line("İyi akşamlar", mid + 260, 60, { weight: 500 }),
     ].join(""),
   );
   return sharp(svg).png().toBuffer();

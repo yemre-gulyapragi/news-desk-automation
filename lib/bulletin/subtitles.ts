@@ -140,7 +140,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       }
     }
 
-    if (words.length) {
+    // Kapanış yazısı kartta/etikette zaten var; altyazıda ikinci kez gösterilmez.
+    if (words.length && segment.kind !== "outro") {
       events.push(
         `Dialogue: 2,${assTime(words[0].start)},${assTime(end)},Sub,,0,0,0,,{\\an5\\pos(${CENTER_X},${SUBTITLE_Y})}${karaokeLine(words, end)}`,
       );
