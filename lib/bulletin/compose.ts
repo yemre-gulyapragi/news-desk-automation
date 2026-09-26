@@ -2,68 +2,100 @@ import { mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import type { Workspace } from "@prisma/client";
-import { BROLL, CARD, brollForDraft, introCard, outroCard } from "@/lib/bulletin/card";
-import type { BulletinScript } from "@/lib/bulletin/script";
+import { FULL, brollForDraft, introCard, logoBug, outroCard } from "@/lib/bulletin/card";
+import type { AnchorRole, BulletinScript } from "@/lib/bulletin/script";
 import type { BulletinDraft } from "@/lib/bulletin/select";
-import { buildBulletinAss } from "@/lib/bulletin/subtitles";
+import { buildBulletinAss, type SegmentVisual } from "@/lib/bulletin/subtitles";
 import { turkishLongDate } from "@/lib/bulletin/time";
-import type { SegmentTiming, WordTiming } from "@/lib/bulletin/tts";
-import { STORY_SIZE, buildFrameOverlay } from "@/lib/frame";
+import { isOnCamera, type AnchorClip, type SegmentTiming, type WordTiming } from "@/lib/bulletin/tts";
 import { siteHost, withIdentityDefaults } from "@/lib/prompt";
 import { REEL_X264_ARGS, absolutePublicFile, ffmpegAvailable, probe, requireFfmpeg, run } from "@/lib/video";
 
 const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads");
 const FPS = 30;
+const W = FULL.width;
+const H = FULL.height;
+
+export type ComposeAnchor = { videoPath: string; clips: AnchorClip[]; name: string };
 
 export type ComposeResult = {
   videoPath: string;
   coverPath: string;
   duration: number;
+  /** Haber başına kullanılan görüntü: video / foto / kart */
   brollKinds: string[];
-  withAnchor: boolean;
+  /** Videoda gerçekten konuşan spikerler */
+  anchorRoles: AnchorRole[];
 };
+
+type Visual =
+  | { type: "anchor"; role: AnchorRole; clipStart: number }
+  | { type: "broll"; draftId: string }
+  | { type: "card"; which: "intro" | "outro" };
+
+type Shot = { visual: Visual; start: number; duration: number };
 
 function ffPath(file: string) {
   return file.replace(/\\/g, "/");
 }
 
-/** Görsel için Ken Burns (zoompan): çift indekste yaklaş, tekte uzaklaş. */
-function imageChain(index: number, width: number, height: number, durationSec: number, zoomIn: boolean) {
+/** Görsel için hafif yakınlaşma (Ken Burns): çift indekste yaklaş, tekte uzaklaş. */
+function imageChain(index: number, durationSec: number, zoomIn: boolean) {
   const frames = Math.max(2, Math.round(durationSec * FPS));
-  const zoom = zoomIn ? `1+0.12*on/${frames}` : `1.12-0.12*on/${frames}`;
+  const zoom = zoomIn ? `1+0.08*on/${frames}` : `1.08-0.08*on/${frames}`;
   return (
-    `[${index}:v]scale=${width * 2}:${height * 2}:force_original_aspect_ratio=increase,crop=${width * 2}:${height * 2},` +
-    `zoompan=z='${zoom}':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${width}x${height}:fps=${FPS},` +
-    `trim=duration=${durationSec.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p`
+    `[${index}:v]scale=${Math.round(W * 1.5)}:${Math.round(H * 1.5)}:force_original_aspect_ratio=increase,crop=${Math.round(W * 1.5)}:${Math.round(H * 1.5)},` +
+    `zoompan=z='${zoom}':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${W}x${H}:fps=${FPS},` +
+    `trim=duration=${durationSec.toFixed(3)},setpts=PTS-STARTPTS,setsar=1,format=yuv420p`
   );
 }
 
-/** Haber segmentlerinde spiker PiP kutusu (b-roll sağ alt köşesi). */
-export const PIP = {
-  width: 300,
-  height: 400,
-  border: 3,
-  borderColor: "#d4a017",
-  left: BROLL.left + BROLL.width - 300 - 2 * 3 - 20,
-  top: BROLL.top + BROLL.height - 400 - 2 * 3 - 20,
-};
+/** Haber videosu tam ekran: bulanık, karartılmış kopya arka planda, videonun tamamı ortada. */
+function videoChain(index: number, durationSec: number, label: string) {
+  const d = durationSec.toFixed(3);
+  return [
+    `[${index}:v]trim=duration=${d},setpts=PTS-STARTPTS,fps=${FPS},split=2[${label}b][${label}f]`,
+    `[${label}b]scale=${W / 4}:${H / 4}:force_original_aspect_ratio=increase,crop=${W / 4}:${H / 4},boxblur=10:2,eq=brightness=-0.18,scale=${W}:${H},setsar=1[${label}bb]`,
+    `[${label}f]scale=${W}:${H}:force_original_aspect_ratio=decrease,setsar=1[${label}ff]`,
+    `[${label}bb][${label}ff]overlay=(W-w)/2:(H-h)/2,tpad=stop_mode=clone:stop_duration=${d},trim=duration=${d},setpts=PTS-STARTPTS,format=yuv420p[${label}]`,
+  ];
+}
 
-/** Spiker akışından belirli bir zaman aralığını alıp verilen kutuya sığdırır. */
-function anchorSegmentChain(startSec: number, durationSec: number, width: number, height: number) {
+/** Spiker videosundan bu parçanın aralığını alır, tam ekrana doldurur. */
+function anchorChain(source: string, startSec: number, durationSec: number, label: string) {
   const end = startSec + durationSec;
   return (
-    `trim=start=${startSec.toFixed(3)}:end=${end.toFixed(3)},setpts=PTS-STARTPTS,` +
-    `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},` +
-    `tpad=stop_mode=clone:stop_duration=${durationSec.toFixed(3)},trim=duration=${durationSec.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p`
+    `[${source}]trim=start=${startSec.toFixed(3)}:end=${end.toFixed(3)},setpts=PTS-STARTPTS,` +
+    `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=${FPS},` +
+    `tpad=stop_mode=clone:stop_duration=${durationSec.toFixed(3)},trim=duration=${durationSec.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p[${label}]`
   );
 }
 
-function videoChain(index: number, width: number, height: number, durationSec: number) {
-  return (
-    `[${index}:v]trim=duration=${durationSec.toFixed(3)},setpts=PTS-STARTPTS,` +
-    `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=${FPS},` +
-    `tpad=stop_mode=clone:stop_duration=${durationSec.toFixed(3)},trim=duration=${durationSec.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p`
-  );
+function sameVisual(a: Visual, b: Visual) {
+  if (a.type === "broll" && b.type === "broll") return a.draftId === b.draftId;
+  if (a.type === "card" && b.type === "card") return a.which === b.which;
+  return false;
+}
+
+/**
+ * Parçaları çekimlere çevirir: spiker kamerada (videosu varsa), dış ses ve spikeri olmayan kamera
+ * parçaları haber görüntüsü, spikersiz giriş/kapanış marka kartı. Aynı görüntü art arda gelirse tek çekim.
+ */
+function planShots(segments: SegmentTiming[], durations: number[], anchors: Partial<Record<AnchorRole, ComposeAnchor>>) {
+  const visuals: SegmentVisual[] = [];
+  const shots: Shot[] = [];
+  segments.forEach((segment, i) => {
+    const clip = anchors[segment.role]?.clips.find((item) => item.segment === segment.segment);
+    let visual: Visual;
+    if (isOnCamera(segment.kind) && clip) visual = { type: "anchor", role: segment.role, clipStart: clip.start };
+    else if (segment.kind === "cam" || segment.kind === "vo") visual = { type: "broll", draftId: segment.draftId };
+    else visual = { type: "card", which: segment.kind === "intro" ? "intro" : "outro" };
+    visuals.push(visual.type);
+    const last = shots[shots.length - 1];
+    if (last && sameVisual(last.visual, visual)) last.duration += durations[i];
+    else shots.push({ visual, start: segment.start, duration: durations[i] });
+  });
+  return { shots, visuals };
 }
 
 export async function composeBulletinVideo(input: {
@@ -76,128 +108,112 @@ export async function composeBulletinVideo(input: {
   audioDuration: number;
   words: WordTiming[];
   segments: SegmentTiming[];
-  /** Dudak senkronlu spiker videosu (ses zaman çizgisiyle hizalı). Yoksa marka kartı kullanılır. */
-  anchorVideoPath?: string;
-  anchorName?: string;
+  /** Dudak senkronlu spiker videoları; clips spiker videosundaki parça aralıkları. */
+  anchors: Partial<Record<AnchorRole, ComposeAnchor>>;
 }): Promise<ComposeResult> {
   if (!(await ffmpegAvailable())) {
     throw new Error("ffmpeg yok, bülten videosu üretilemedi. Sunucuya ffmpeg kur.");
   }
+  if (!input.segments.length) throw new Error("Ses zaman çizelgesi yok; bülteni yeniden üret.");
   await mkdir(UPLOAD_DIR, { recursive: true });
   const tmp = await mkdtemp(path.join(os.tmpdir(), "bulten-video-"));
   try {
     const identity = withIdentityDefaults(input.workspace);
     const longDate = turkishLongDate(input.date);
     const host = siteHost(input.workspace.siteUrl || "");
-    const anchorFile = input.anchorVideoPath ? absolutePublicFile(input.anchorVideoPath) : "";
-    const withAnchor = Boolean(anchorFile);
 
-    // Segment süreleri: bir sonraki segmentin başlangıcına kadar (boşluk dahil)
+    // Segment süresi: bir sonraki segmentin başlangıcına kadar (sessizlik dahil)
     const total = Math.max(input.audioDuration, input.segments[input.segments.length - 1]?.end || 0);
     const durations = input.segments.map((segment, index) =>
-      Math.max(0.5, (index + 1 < input.segments.length ? input.segments[index + 1].start : total) - segment.start),
+      Math.max(0.3, (index + 1 < input.segments.length ? input.segments[index + 1].start : total) - segment.start),
     );
+    const { shots, visuals } = planShots(input.segments, durations, input.anchors);
 
-    // Girdi dosyaları
     const inputs: string[] = [];
     const chains: string[] = [];
-    const brollKinds: string[] = [];
-    let imageToggle = 0;
-
-    // Spiker videosu tüm segmentler için tek girdi; her segment kendi zaman aralığını alır.
-    // Girdi sırası: [segment kaynakları...] [çerçeve] [ses] [spiker]
-    const anchorChains: string[] = [];
+    const brollByDraft = new Map<string, string>();
     let inputCount = 0;
+    let imageToggle = 0;
+    const addInput = (args: string[]) => {
+      inputs.push(...args);
+      inputCount += 1;
+      return inputCount - 1;
+    };
 
-    for (let i = 0; i < input.segments.length; i += 1) {
-      const segment = input.segments[i];
-      const duration = durations[i];
-      if (segment.kind === "intro" || segment.kind === "outro") {
-        if (withAnchor) {
-          // Spiker tam pencere; kaynak girdi yok, spiker akışı sonradan bağlanır.
-          chains.push(`color=c=black:s=${STORY_SIZE.width}x${STORY_SIZE.height}:r=${FPS}:d=${duration.toFixed(3)}[bg${i}]`);
-          anchorChains.push(
-            `[an${i}]${anchorSegmentChain(segment.start, duration, CARD.width, CARD.height)}[av${i}]`,
-            `[bg${i}][av${i}]overlay=${CARD.left}:${CARD.top}:shortest=1[f${i}]`,
-          );
-          brollKinds.push("spiker");
-          continue;
-        }
-        const png =
-          segment.kind === "intro" ? await introCard(identity.brand, longDate) : await outroCard(identity.brand, host);
-        const file = path.join(tmp, `${segment.kind}.png`);
-        await writeFile(file, png);
-        inputs.push("-framerate", String(FPS), "-i", file);
-        chains.push(`${imageChain(inputCount, CARD.width, CARD.height, duration, segment.kind === "intro")}[v${i}]`);
-        inputCount += 1;
-        chains.push(`color=c=black:s=${STORY_SIZE.width}x${STORY_SIZE.height}:r=${FPS}:d=${duration.toFixed(3)}[bg${i}]`);
-        chains.push(`[bg${i}][v${i}]overlay=${CARD.left}:${CARD.top}:shortest=1[f${i}]`);
-        brollKinds.push("kart");
+    // Spiker videoları: rol başına tek girdi, kullanım sayısı kadar bölünür
+    const anchorUses: Record<string, string[]> = {};
+    const anchorInputs: Partial<Record<AnchorRole, number>> = {};
+    for (const shot of shots) {
+      if (shot.visual.type !== "anchor") continue;
+      const role = shot.visual.role;
+      if (anchorInputs[role] === undefined) {
+        anchorInputs[role] = addInput(["-i", absolutePublicFile(input.anchors[role]!.videoPath)]);
+        anchorUses[role] = [];
+      }
+    }
+
+    for (let k = 0; k < shots.length; k += 1) {
+      const shot = shots[k];
+      const label = `f${k}`;
+      if (shot.visual.type === "anchor") {
+        const role = shot.visual.role;
+        const source = `a${role}${anchorUses[role].length}`;
+        anchorUses[role].push(source);
+        chains.push(anchorChain(source, shot.visual.clipStart, shot.duration, label));
         continue;
       }
-      const draft = input.drafts.find((item) => item.id === segment.draftId);
+      if (shot.visual.type === "card") {
+        const png = shot.visual.which === "intro" ? await introCard(identity.brand, longDate) : await outroCard(identity.brand, host);
+        const file = path.join(tmp, `${shot.visual.which}-${k}.png`);
+        await writeFile(file, png);
+        const index = addInput(["-framerate", String(FPS), "-i", file]);
+        chains.push(`${imageChain(index, shot.duration, shot.visual.which === "intro")}[${label}]`);
+        continue;
+      }
+      const draft = input.drafts.find((item) => item.id === (shot.visual as { draftId: string }).draftId);
       const broll = draft ? await brollForDraft(draft) : null;
+      if (draft) brollByDraft.set(draft.id, broll?.kind === "video" ? "video" : broll?.kind === "photo" ? "foto" : "kart");
       if (broll?.kind === "video") {
-        inputs.push("-i", broll.file);
-        chains.push(`${videoChain(inputCount, BROLL.width, BROLL.height, duration)}[v${i}]`);
-        brollKinds.push("video");
+        const index = addInput(["-i", broll.file]);
+        chains.push(...videoChain(index, shot.duration, label));
       } else {
-        const file = path.join(tmp, `broll-${i}.jpg`);
+        const file = path.join(tmp, `broll-${k}.jpg`);
         await writeFile(file, broll?.buffer || Buffer.alloc(0));
-        inputs.push("-framerate", String(FPS), "-i", file);
-        chains.push(`${imageChain(inputCount, BROLL.width, BROLL.height, duration, imageToggle % 2 === 0)}[v${i}]`);
+        const index = addInput(["-framerate", String(FPS), "-i", file]);
+        chains.push(`${imageChain(index, shot.duration, imageToggle % 2 === 0)}[${label}]`);
         imageToggle += 1;
-        brollKinds.push("görsel");
-      }
-      inputCount += 1;
-      chains.push(`color=c=black:s=${STORY_SIZE.width}x${STORY_SIZE.height}:r=${FPS}:d=${duration.toFixed(3)}[bg${i}]`);
-      if (withAnchor) {
-        // b-roll + sağ altta PiP spiker
-        chains.push(`[bg${i}][v${i}]overlay=${BROLL.left}:${BROLL.top}:shortest=1[fb${i}]`);
-        anchorChains.push(
-          `[an${i}]${anchorSegmentChain(segment.start, duration, PIP.width, PIP.height)},pad=${PIP.width + 2 * PIP.border}:${PIP.height + 2 * PIP.border}:${PIP.border}:${PIP.border}:color=${PIP.borderColor}[av${i}]`,
-          `[fb${i}][av${i}]overlay=${PIP.left}:${PIP.top}[f${i}]`,
-        );
-      } else {
-        chains.push(`[bg${i}][v${i}]overlay=${BROLL.left}:${BROLL.top}:shortest=1[f${i}]`);
       }
     }
 
-    const frameIndex = inputCount;
-    const audioIndex = frameIndex + 1;
-    const anchorIndex = audioIndex + 1;
-    const overlay = await buildFrameOverlay("story", `Akşam Bülteni · ${longDate}`);
-    const overlayFile = path.join(tmp, "frame.png");
-    await writeFile(overlayFile, overlay);
-    inputs.push("-i", overlayFile);
-    inputs.push("-i", absolutePublicFile(input.audioPath));
-    if (withAnchor) {
-      inputs.push("-i", anchorFile);
-      const outs = input.segments.map((_, i) => `[an${i}]`).join("");
-      chains.push(`[${anchorIndex}:v]fps=${FPS},format=yuv420p,split=${input.segments.length}${outs}`);
-      chains.push(...anchorChains);
+    for (const role of Object.keys(anchorInputs) as AnchorRole[]) {
+      const uses = anchorUses[role];
+      chains.unshift(`[${anchorInputs[role]}:v]fps=${FPS},format=yuv420p,split=${uses.length}${uses.map((use) => `[${use}]`).join("")}`);
     }
 
+    const wordmark = host ? host.replace(/\.(com|net|org|info)(\.tr)?$/i, "") : identity.brand;
+    const logoFile = path.join(tmp, "logo.png");
+    await writeFile(logoFile, await logoBug(wordmark));
+    const logoIndex = addInput(["-i", logoFile]);
+    const audioIndex = addInput(["-i", absolutePublicFile(input.audioPath)]);
+
+    const names: Partial<Record<AnchorRole, string>> = {};
+    for (const role of Object.keys(input.anchors) as AnchorRole[]) names[role] = input.anchors[role]?.name || "";
     const ass = buildBulletinAss({
       script: input.script,
       words: input.words,
       segments: input.segments,
       totalDuration: total,
-      labels: withAnchor
-        ? {
-            intro: `${identity.brand} · Akşam Bülteni · ${longDate}`,
-            outro: host ? `Detaylar ${host} sitesinde\nİyi akşamlar` : `${identity.brand}\nİyi akşamlar`,
-            anchor: input.anchorName || "",
-          }
-        : undefined,
+      visuals,
+      names,
+      introText: `${identity.brand} · Akşam Bülteni\n${longDate}`,
+      outroText: host ? `Detaylar ${host} sitesinde\nİyi akşamlar` : "Detaylar sitemizde\nİyi akşamlar",
     });
     await writeFile(path.join(tmp, "subs.ass"), ass, "utf8");
 
-    const concatInputs = input.segments.map((_, i) => `[f${i}]`).join("");
-    chains.push(`${concatInputs}concat=n=${input.segments.length}:v=1:a=0,format=yuv420p[body]`);
-    chains.push(`[${frameIndex}:v]format=rgba[frame]`);
-    chains.push(`[body][frame]overlay=0:0:format=auto[framed]`);
-    chains.push(`[framed]ass=subs.ass,format=yuv420p[out]`);
+    chains.push(`${shots.map((_, k) => `[f${k}]`).join("")}concat=n=${shots.length}:v=1:a=0,format=yuv420p[body]`);
+    chains.push(`[${logoIndex}:v]format=rgba[logo]`);
+    chains.push(`[body][logo]overlay=40:60:format=auto[branded]`);
+    chains.push(`[branded]ass=subs.ass,format=yuv420p[out]`);
 
     const filename = `bulten-${input.bulletinId}-${Date.now()}.mp4`;
     const output = path.join(UPLOAD_DIR, filename);
@@ -219,7 +235,7 @@ export async function composeBulletinVideo(input: {
         "-shortest",
         ffPath(output),
       ],
-      600000,
+      900000,
       { cwd: tmp },
     );
 
@@ -229,21 +245,23 @@ export async function composeBulletinVideo(input: {
       throw new Error("Bülten videosu geçersiz süre üretti");
     }
 
-    // Kapak: ilk haber segmentinin ortası
-    const firstItem = input.segments.find((segment) => segment.kind === "item");
-    const coverAt = firstItem ? firstItem.start + Math.min(1.5, durations[firstItem.segment] / 2) : 1;
+    // Kapak: ilk haber görüntüsünün ortası (yoksa ilk haber parçası)
+    const firstVo = input.segments.find((segment) => segment.kind === "vo") || input.segments.find((segment) => segment.kind === "cam");
+    const coverAt = firstVo ? firstVo.start + Math.min(1.2, (firstVo.end - firstVo.start) / 2) : 1;
     const coverName = `bulten-${input.bulletinId}-kapak.jpg`;
     const coverFile = path.join(UPLOAD_DIR, coverName);
     await run(ffmpeg, ["-y", "-ss", coverAt.toFixed(2), "-i", output, "-frames:v", "1", "-update", "1", "-q:v", "3", coverFile], 60000).catch(
       () => undefined,
     );
 
+    const brollKinds = input.script.items.map((item) => brollByDraft.get(item.draftId) || "spiker");
+    const anchorRoles = (Object.keys(anchorInputs) as AnchorRole[]).filter((role) => anchorUses[role]?.length);
     return {
       videoPath: `/uploads/${filename}`,
       coverPath: `/uploads/${coverName}`,
       duration: check.duration,
       brollKinds,
-      withAnchor,
+      anchorRoles,
     };
   } finally {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);

@@ -1,21 +1,36 @@
 import type { Bulletin, Workspace } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { anchorNotReadyReason, anchorStatus, renderWav2lipAnchor } from "@/lib/bulletin/anchor";
+import { anchorImageInfo } from "@/lib/bulletin/anchor";
+import {
+  ENGINE_LABELS,
+  anchorNameOf,
+  engineReadiness,
+  parseAnchorVideos,
+  pendingRoles,
+  readyVideos,
+  skipPendingAnchors,
+  type AnchorEngine,
+  type AnchorVideos,
+} from "@/lib/bulletin/avatar";
+import { pollDidJobs, submitDidJobs } from "@/lib/bulletin/avatar/did";
 import { composeBulletinVideo } from "@/lib/bulletin/compose";
 import { bulletinCaption, bulletinScriptOf, publishBulletin } from "@/lib/bulletin/publish";
 import {
+  ANCHOR_ROLES,
+  BULLETIN_INTRO_MALE,
+  BULLETIN_OUTRO_MALE,
   buildBulletinScript,
   bulletinIntro,
   bulletinOutro,
   normalizeItem,
   scriptSegments,
   scriptToText,
+  type AnchorRole,
   type BulletinScript,
   type BulletinScriptItem,
 } from "@/lib/bulletin/script";
 import { bulletinCandidates, loadDraftsByIds, pickDistinct, selectBulletinDrafts } from "@/lib/bulletin/select";
 import {
-  anchorNameFor,
   answerCallback,
   bulletinKeyboard,
   bulletinSummaryText,
@@ -25,7 +40,7 @@ import {
   sendBulletinText,
 } from "@/lib/bulletin/telegram";
 import { istanbulDate, istanbulDateTime, minutesOf, nowMinutes, turkishLongDate } from "@/lib/bulletin/time";
-import { synthesizeBulletin, type SegmentTiming, type VoiceGender, type WordTiming } from "@/lib/bulletin/tts";
+import { parseAnchorAudio, synthesizeBulletin, type SegmentTiming, type WordTiming } from "@/lib/bulletin/tts";
 import { withIdentityDefaults } from "@/lib/prompt";
 import { getAiRuntime } from "@/lib/workspace";
 
@@ -33,13 +48,13 @@ export const PRODUCING_STATUSES = ["selecting", "scripted", "voiced", "avatar_pe
 const MAX_STAGE_ATTEMPTS = 3;
 /** Yayın saatinden bu kadar dakika sonra hâlâ üretilmemişse o gün için vazgeçilir. */
 const LATE_CUTOFF_MINUTES = 180;
-/** Yayına bu kadar dakikadan az kaldıysa CPU'da Wav2Lip denenmez, spikersiz devam edilir. */
-const ANCHOR_MIN_MINUTES_LEFT = 15;
+/** D-ID işi gönderildikten sonra üretim içinde en fazla bu kadar beklenir; kalanını cron sürdürür. */
+const DID_INLINE_WAIT_MS = 4 * 60 * 1000;
+const DID_POLL_MS = 15 * 1000;
 
-export type AnchorProvider = "kaggle" | "wav2lip" | "none";
-export type AnchorPlan = { provider: AnchorProvider; gender: VoiceGender; reason: string };
+export type AnchorPlan = { engine: AnchorEngine | "none"; roles: AnchorRole[]; reason: string };
 
-/** Yedek spikere geçiş saati (yayın - bulletinFallbackMinutes), dakika. */
+/** Spikersiz yedeğe geçiş saati (yayın - bulletinFallbackMinutes), dakika. */
 export function fallbackMinute(workspace: Workspace, date: string) {
   const { publishMin } = bulletinSchedule(workspace, date);
   return Math.max(0, publishMin - Math.max(5, workspace.bulletinFallbackMinutes || 30));
@@ -54,49 +69,25 @@ export function fallbackDue(workspace: Workspace, date: string, now = new Date()
 }
 
 /**
- * Spiker planı: ayar + kurulum/baz video durumu + kalan süre. TTS cinsiyeti buna göre seçilir.
- * Öncelik (auto): Kaggle ana spiker → Wav2Lip yedek → marka kartı.
- * skipKaggle: yedeğe düşülmüş bülten bir daha Kaggle'ı beklemez.
+ * Hangi spikerler konuşturulacak: ayar, motorun hazır olması, referans görsel ve kamera sesi olan roller.
+ * Görseli olmayan spikerin kamera parçalarında haber görüntüsü gösterilir.
  */
-export async function planAnchor(
-  workspace: Workspace,
-  date: string,
-  opts?: { skipKaggle?: boolean },
-): Promise<AnchorPlan> {
-  const mode = workspace.bulletinAnchorMode || "auto";
-  if (mode === "none") return { provider: "none", gender: "female", reason: "Spiker ayarı: yok" };
-  const status = await anchorStatus(workspace.id, workspace.kaggleJobToken).catch(() => null);
-  if (!status) return { provider: "none", gender: "female", reason: "Spiker durumu okunamadı" };
-
-  if ((mode === "auto" || mode === "kaggle") && !opts?.skipKaggle) {
-    if (status.kaggle.ok && !fallbackDue(workspace, date)) {
-      return { provider: "kaggle", gender: "female", reason: "" };
-    }
+export async function planAnchors(workspace: Workspace, bulletin: Bulletin): Promise<AnchorPlan> {
+  if (workspace.bulletinAnchorMode === "none") return { engine: "none", roles: [], reason: "Spiker ayarı: yok" };
+  if (fallbackDue(workspace, bulletin.date)) {
+    return { engine: "none", roles: [], reason: "yedeğe geçiş saati geçmiş; spikersiz devam" };
   }
-  const kaggleNote =
-    mode === "kaggle" || mode === "auto"
-      ? opts?.skipKaggle
-        ? "ana spiker gelmedi"
-        : !status.kaggle.ok
-          ? `ana spiker hazır değil (${status.kaggle.missing[0] || "eksik"})`
-          : "ana spiker için süre geçmiş"
-      : "";
-
-  if (mode === "auto" || mode === "wav2lip" || mode === "kaggle") {
-    const notReady = anchorNotReadyReason(status);
-    if (notReady) {
-      return { provider: "none", gender: "female", reason: [kaggleNote, `yedek: ${notReady}`].filter(Boolean).join("; ") };
-    }
-    if (date === istanbulDate()) {
-      const { publishMin } = bulletinSchedule(workspace, date);
-      const left = publishMin - nowMinutes();
-      if (left >= 0 && left < ANCHOR_MIN_MINUTES_LEFT) {
-        return { provider: "none", gender: "female", reason: `Yayına ${left} dk kaldı; Wav2Lip için süre yetersiz.` };
-      }
-    }
-    return { provider: "wav2lip", gender: "male", reason: kaggleNote };
+  const readiness = engineReadiness(workspace);
+  if (!readiness.ok) return { engine: "none", roles: [], reason: readiness.missing.join("; ") };
+  const audio = parseAnchorAudio(bulletin.anchorAudio);
+  const roles: AnchorRole[] = [];
+  const missing: string[] = [];
+  for (const role of ANCHOR_ROLES) {
+    const image = await anchorImageInfo(workspace.id, role);
+    if (!image.exists) missing.push(`${role === "female" ? "kadın" : "erkek"} spiker görseli yüklenmemiş`);
+    else if (audio[role]) roles.push(role);
   }
-  return { provider: "none", gender: "female", reason: "Spiker ayarı tanınmadı" };
+  return { engine: roles.length ? readiness.engine : "none", roles, reason: missing.join("; ") };
 }
 
 export type LogEntry = { at: string; step: string; level: "info" | "warn" | "error"; message: string };
@@ -157,7 +148,13 @@ export function bulletinSchedule(workspace: Workspace, date: string) {
 }
 
 function scriptWithItems(workspace: Workspace, date: string, items: BulletinScriptItem[]): BulletinScript {
-  return { intro: bulletinIntro(workspace, date), items, outro: bulletinOutro(workspace) };
+  return {
+    intro: bulletinIntro(workspace, date),
+    introMale: BULLETIN_INTRO_MALE,
+    items,
+    outro: bulletinOutro(workspace),
+    outroMale: BULLETIN_OUTRO_MALE,
+  };
 }
 
 function parseIds(raw: string): string[] {
@@ -177,50 +174,43 @@ async function fail(id: string, step: string, message: string, workspace: Worksp
   }
 }
 
+function roleWord(role: AnchorRole) {
+  return role === "female" ? "kadın" : "erkek";
+}
+
 /**
- * Ana spiker (Kaggle) gelmedi: yedek erkek spiker hazırsa ses erkekle yeniden üretilip Wav2Lip'e gidilir
- * (status scripted), değilse mevcut sesle spikersiz montaja geçilir (avatar_ready).
+ * Spiker videoları zamanında gelmedi: bekleyen roller atlanır. Gelen spiker kullanılır, gelmeyenin
+ * kamera parçalarında haber görüntüsü gösterilir; hiçbiri yoksa bülten görüntü + dış sesle çıkar.
  */
-async function fallbackToSecondary(bulletin: Bulletin, workspace: Workspace, reason: string): Promise<Bulletin> {
-  const plan = await planAnchor(workspace, bulletin.date, { skipKaggle: true });
-  const now = new Date();
-  if (plan.provider === "wav2lip") {
-    await appendLog(
-      bulletin.id,
-      "spiker",
-      "warn",
-      `Ana spiker gelmedi (${reason}); yedek erkek spikere geçiliyor, ses erkekle yeniden üretilecek.`,
-    );
-    await sendBulletinText(
-      workspace,
-      `Bülten: ana spiker Kaggle'dan gelmedi (${reason}). Yedek erkek spikerle devam ediliyor.`,
-    ).catch(() => undefined);
-    return prisma.bulletin.update({
-      where: { id: bulletin.id },
-      data: {
-        status: "scripted",
-        avatarProvider: "wav2lip",
-        avatarVideoPath: "",
-        avatarFallbackAt: now,
-        audioPath: "",
-        wordTimings: "[]",
-      },
-    });
-  }
-  await appendLog(
-    bulletin.id,
-    "spiker",
-    "warn",
-    `Ana spiker gelmedi (${reason}); yedek de hazır değil (${plan.reason}). Spikersiz devam ediliyor.`,
-  );
-  await sendBulletinText(
-    workspace,
-    `Bülten: ana spiker Kaggle'dan gelmedi (${reason}); yedek spiker de hazır değil. Spikersiz (marka kartı) devam ediliyor.`,
-  ).catch(() => undefined);
-  return prisma.bulletin.update({
+async function fallbackAnchors(bulletin: Bulletin, workspace: Workspace, reason: string): Promise<Bulletin> {
+  const skipped = await skipPendingAnchors(bulletin.id, reason);
+  const updated = await prisma.bulletin.update({
     where: { id: bulletin.id },
-    data: { status: "avatar_ready", avatarProvider: "none", avatarVideoPath: "", avatarFallbackAt: now },
+    data: { status: "avatar_ready", avatarFallbackAt: new Date() },
   });
+  const ready = Object.keys(readyVideos(parseAnchorVideos(updated.anchorVideos))) as AnchorRole[];
+  const missingText = skipped.map(roleWord).join(" ve ");
+  const outcome = ready.length
+    ? `${ready.map(roleWord).join(" ve ")} spikerle devam; ${missingText || "eksik"} spikerin yerine haber görüntüsü.`
+    : "Spikersiz (haber görüntüsü + dış ses) devam.";
+  await appendLog(bulletin.id, "spiker", "warn", `Spiker videosu gelmedi (${reason}). ${outcome}`);
+  await sendBulletinText(workspace, `Bülten: ${missingText || "spiker"} videosu gelmedi (${reason}). ${outcome}`).catch(
+    () => undefined,
+  );
+  return updated;
+}
+
+/** D-ID'yi kısa aralıklarla sorgular; hepsi bitince veya süre dolunca döner. */
+async function waitForDid(bulletinId: string, workspace: Workspace, maxMs: number) {
+  const started = Date.now();
+  for (;;) {
+    const messages = await pollDidJobs(bulletinId, workspace);
+    for (const message of messages) await appendLog(bulletinId, "spiker", /başarısız|hata/i.test(message) ? "warn" : "info", message);
+    const row = await prisma.bulletin.findUniqueOrThrow({ where: { id: bulletinId } });
+    if (!pendingRoles(parseAnchorVideos(row.anchorVideos)).length) return row;
+    if (Date.now() - started + DID_POLL_MS > maxMs) return row;
+    await new Promise((resolve) => setTimeout(resolve, DID_POLL_MS));
+  }
 }
 
 /** Üretim adımlarını mevcut durumdan devam ettirir; her adım DB'ye yazılır. */
@@ -278,33 +268,12 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     }
   }
 
-  // 2) Spiker planı + ses (ses cinsiyeti spikerle eşleşir)
+  // 2) Ses: her parça kendi spikerinin sesiyle; spiker başına kamera sesi ayrıca çıkarılır
   if (bulletin.status === "scripted") {
     const step = "ses";
     try {
-      // Yedeğe düşülmüşse plan zaten yazılmıştır (wav2lip); Kaggle yeniden denenmez.
-      const forced = bulletin.avatarFallbackAt && bulletin.avatarProvider === "wav2lip";
-      const plan: AnchorPlan = forced
-        ? { provider: "wav2lip", gender: "male", reason: "" }
-        : await planAnchor(workspace, bulletin.date, { skipKaggle: Boolean(bulletin.avatarFallbackAt) });
-      if (plan.provider === "none" && (workspace.bulletinAnchorMode || "auto") !== "none") {
-        await appendLog(bulletin.id, "spiker", "warn", `Spiker kullanılmayacak: ${plan.reason}`);
-      } else if (plan.provider === "wav2lip") {
-        await appendLog(
-          bulletin.id,
-          "spiker",
-          "info",
-          `Yedek erkek spiker (Wav2Lip) planlandı; ses erkek.${plan.reason ? ` (${plan.reason})` : ""}`,
-        );
-      } else if (plan.provider === "kaggle") {
-        await appendLog(bulletin.id, "spiker", "info", "Ana kadın spiker (Kaggle) planlandı; ses kadın.");
-      }
-      bulletin = await prisma.bulletin.update({
-        where: { id: bulletin.id },
-        data: { avatarProvider: plan.provider, avatarVideoPath: "" },
-      });
       const script = bulletinScriptOf(bulletin);
-      const tts = await synthesizeBulletin({ bulletinId: bulletin.id, segments: scriptSegments(script), gender: plan.gender });
+      const tts = await synthesizeBulletin({ bulletinId: bulletin.id, segments: scriptSegments(script) });
       for (const warning of tts.warnings) await appendLog(bulletin.id, step, "warn", warning);
       await appendLog(bulletin.id, step, "info", `Ses hazır: ${tts.provider} · ${tts.voice} · ${tts.duration.toFixed(1)} sn.`);
       const target = workspace.bulletinDurationSec || 45;
@@ -318,6 +287,10 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
           voice: tts.voice,
           audioPath: tts.audioPath,
           wordTimings: JSON.stringify({ duration: tts.duration, words: tts.words, segments: tts.segments }),
+          anchorAudio: JSON.stringify(tts.anchorAudio),
+          anchorVideos: "{}",
+          avatarProvider: "none",
+          avatarVideoPath: "",
           status: "voiced",
           error: "",
         },
@@ -333,71 +306,64 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     }
   }
 
-  // 3a) Ana spiker (Kaggle): iş kuyrukta bekler; video geldiyse devam, süre dolduysa yedeğe düş.
-  if (bulletin.status === "avatar_pending" && bulletin.avatarProvider === "kaggle") {
-    if (bulletin.avatarVideoPath) {
-      bulletin = await prisma.bulletin.update({ where: { id: bulletin.id }, data: { status: "avatar_ready" } });
-    } else if (fallbackDue(workspace, bulletin.date)) {
-      bulletin = await fallbackToSecondary(bulletin, workspace, "süre doldu");
-      if (bulletin.status === "scripted") return produce(bulletin.id, workspace);
-    } else {
-      return bulletin; // Kaggle bekleniyor
-    }
-  }
-  if (bulletin.status === "avatar_pending" && bulletin.avatarProvider !== "kaggle") {
-    // Wav2Lip çalıştırması yarıda kalmış (süreç yeniden başlamış olabilir): spikersiz devam.
-    await appendLog(bulletin.id, "spiker", "warn", "Spiker render'ı yarıda kalmıştı; spikersiz devam ediliyor.");
-    bulletin = await prisma.bulletin.update({
-      where: { id: bulletin.id },
-      data: { status: "avatar_ready", avatarProvider: "none", avatarVideoPath: "" },
-    });
-  }
+  // 3) Spiker planı: konuşturulacak roller motora (Kaggle kuyruğu / D-ID) gönderilir
   if (bulletin.status === "voiced") {
-    if (bulletin.avatarProvider === "kaggle") {
-      const { publishMin } = bulletinSchedule(workspace, bulletin.date);
-      const fb = fallbackMinute(workspace, bulletin.date);
-      const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    const plan = await planAnchors(workspace, bulletin);
+    if (!plan.roles.length || plan.engine === "none") {
+      if (workspace.bulletinAnchorMode !== "none") {
+        await appendLog(
+          bulletin.id,
+          "spiker",
+          "warn",
+          `Spiker kullanılmayacak: ${plan.reason || "hazır spiker yok"}. Görüntü + dış sesle devam.`,
+        );
+      }
       bulletin = await prisma.bulletin.update({
         where: { id: bulletin.id },
-        data: { status: "avatar_pending", avatarClaimedAt: null, avatarJobError: "" },
+        data: { status: "avatar_ready", avatarProvider: "none", anchorVideos: "{}" },
       });
+    } else {
+      const now = new Date().toISOString();
+      const videos: AnchorVideos = {};
+      for (const role of plan.roles) videos[role] = { status: "pending", at: now };
+      bulletin = await prisma.bulletin.update({
+        where: { id: bulletin.id },
+        data: {
+          status: "avatar_pending",
+          avatarProvider: plan.engine,
+          anchorVideos: JSON.stringify(videos),
+          avatarClaimedAt: null,
+          avatarJobError: "",
+        },
+      });
+      const fb = fallbackMinute(workspace, bulletin.date);
+      const hhmm = `${String(Math.floor(fb / 60)).padStart(2, "0")}:${String(fb % 60).padStart(2, "0")}`;
       await appendLog(
         bulletin.id,
         "spiker",
         "info",
-        `İş kuyruğa alındı; Kaggle bekleniyor (yedeğe geçiş ${hhmm(fb)}, yayın ${hhmm(publishMin)}).`,
+        `${plan.roles.map(roleWord).join(" + ")} spiker ${ENGINE_LABELS[plan.engine]} ile üretilecek (yedeğe geçiş ${hhmm}).${
+          plan.reason ? ` Not: ${plan.reason}.` : ""
+        }`,
       );
-      return bulletin;
-    }
-    if (bulletin.avatarProvider === "wav2lip") {
-      bulletin = await prisma.bulletin.update({ where: { id: bulletin.id }, data: { status: "avatar_pending" } });
-      await appendLog(bulletin.id, "spiker", "info", "Wav2Lip dudak senkronu başladı (CPU, birkaç dakika).");
-      try {
-        const rendered = await renderWav2lipAnchor({
-          bulletinId: bulletin.id,
-          workspaceId: workspace.id,
-          audioPath: bulletin.audioPath,
-        });
-        await appendLog(
-          bulletin.id,
-          "spiker",
-          "info",
-          `Spiker hazır: ${rendered.duration.toFixed(1)} sn, ${rendered.elapsedSec} sn sürdü.`,
-        );
-        bulletin = await prisma.bulletin.update({
-          where: { id: bulletin.id },
-          data: { status: "avatar_ready", avatarVideoPath: rendered.path },
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Wav2Lip hatası";
-        await appendLog(bulletin.id, "spiker", "warn", `Spiker üretilemedi, spikersiz devam: ${message}`);
-        bulletin = await prisma.bulletin.update({
-          where: { id: bulletin.id },
-          data: { status: "avatar_ready", avatarProvider: "none", avatarVideoPath: "" },
-        });
+      if (plan.engine === "did") {
+        for (const message of await submitDidJobs(bulletin.id, workspace)) {
+          await appendLog(bulletin.id, "spiker", /hata/i.test(message) ? "warn" : "info", message);
+        }
+        bulletin = await waitForDid(bulletin.id, workspace, DID_INLINE_WAIT_MS);
       }
-    } else {
+    }
+  }
+
+  // 3b) Spiker bekleniyor: hepsi bittiyse montaj; süre dolduysa gelenlerle devam
+  if (bulletin.status === "avatar_pending") {
+    if (bulletin.avatarProvider === "did") bulletin = await waitForDid(bulletin.id, workspace, 0);
+    if (!pendingRoles(parseAnchorVideos(bulletin.anchorVideos)).length) {
       bulletin = await prisma.bulletin.update({ where: { id: bulletin.id }, data: { status: "avatar_ready" } });
+    } else if (fallbackDue(workspace, bulletin.date)) {
+      bulletin = await fallbackAnchors(bulletin, workspace, "süre doldu");
+    } else {
+      return bulletin;
     }
   }
 
@@ -412,6 +378,14 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         segments?: SegmentTiming[];
       };
       const drafts = await loadDraftsByIds(parseIds(bulletin.draftIds));
+      const audio = parseAnchorAudio(bulletin.anchorAudio);
+      const videos = readyVideos(parseAnchorVideos(bulletin.anchorVideos));
+      const anchors: Parameters<typeof composeBulletinVideo>[0]["anchors"] = {};
+      for (const role of ANCHOR_ROLES) {
+        const file = videos[role];
+        const track = audio[role];
+        if (file && track) anchors[role] = { videoPath: file, clips: track.clips, name: anchorNameOf(workspace, role) };
+      }
       const composed = await composeBulletinVideo({
         bulletinId: bulletin.id,
         date: bulletin.date,
@@ -422,23 +396,21 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         audioDuration: Number(timings.duration || 0),
         words: Array.isArray(timings.words) ? timings.words : [],
         segments: Array.isArray(timings.segments) ? timings.segments : [],
-        anchorVideoPath:
-          (bulletin.avatarProvider === "wav2lip" || bulletin.avatarProvider === "kaggle") && bulletin.avatarVideoPath
-            ? bulletin.avatarVideoPath
-            : "",
-        anchorName: anchorNameFor(bulletin.avatarProvider, workspace),
+        anchors,
       });
       await appendLog(
         bulletin.id,
         step,
         "info",
-        `Video hazır: ${composed.duration.toFixed(1)} sn · ${composed.withAnchor ? "spikerli" : "spikersiz"} · b-roll: ${composed.brollKinds.join(", ")}.`,
+        `Video hazır: ${composed.duration.toFixed(1)} sn · spiker: ${
+          composed.anchorRoles.length ? composed.anchorRoles.map(roleWord).join(" + ") : "yok"
+        } · görüntü: ${composed.brollKinds.join(", ") || "yok"}.`,
       );
       bulletin = await prisma.bulletin.update({
         where: { id: bulletin.id },
         data: {
           finalVideoPath: composed.videoPath,
-          avatarProvider: composed.withAnchor ? bulletin.avatarProvider : "none",
+          avatarProvider: composed.anchorRoles.length ? bulletin.avatarProvider : "none",
           status: "rendered",
           error: "",
         },
@@ -516,7 +488,6 @@ async function doPublish(bulletinId: string, workspace: Workspace, reason: strin
     updated,
     script,
     complete ? "Bülten yayınlandı" : anyPosted ? "Bülten kısmen yayınlandı" : "Bülten yayınlanamadı",
-    workspace,
   );
   await editBulletinMessage(
     workspace,
@@ -637,15 +608,13 @@ export async function resumeProduction(id: string) {
   return startProduction(id, workspace, { background: true });
 }
 
-/** Panelden "Yedeğe geç": Kaggle beklemeyi bırak, yedek spikere / spikersize geç ve üretime devam et. */
+/** Panelden "Beklemeyi bırak": gelen spikerlerle, gelmeyenin yerine haber görüntüsüyle montaja geç. */
 export async function fallbackNow(id: string, mode?: RunMode) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: bulletin.workspaceId } });
-  if (!(bulletin.status === "avatar_pending" && bulletin.avatarProvider === "kaggle")) {
-    throw new Error("Bülten şu an ana spikeri beklemiyor.");
-  }
+  if (bulletin.status !== "avatar_pending") throw new Error("Bülten şu an spiker beklemiyor.");
   ensureNotBusy(workspace.id);
-  await fallbackToSecondary(bulletin, workspace, "elle yedeğe geçildi");
+  await fallbackAnchors(bulletin, workspace, "elle beklemeden çıkıldı");
   return startProduction(id, workspace, mode);
 }
 
@@ -687,6 +656,8 @@ export async function regenerateBulletin(
       avatarClaimedAt: null,
       avatarFallbackAt: null,
       avatarJobError: "",
+      anchorAudio: "{}",
+      anchorVideos: "{}",
       finalVideoPath: "",
       error: "",
       reminderSentAt: null,
@@ -775,7 +746,7 @@ export async function approveBulletin(id: string, opts?: { publishNow?: boolean 
     await editBulletinMessage(
       workspace,
       updated.telegramMessageId,
-      bulletinSummaryText(updated, script, `Onaylandı · ${workspace.bulletinTime}'da yayınlanacak`, workspace),
+      bulletinSummaryText(updated, script, `Onaylandı · ${workspace.bulletinTime}'da yayınlanacak`),
       emptyKeyboard(),
     ).catch(() => undefined);
     return prisma.bulletin.findUniqueOrThrow({ where: { id } });
@@ -791,7 +762,7 @@ export async function rejectBulletin(id: string, reason = "Reddedildi") {
   await editBulletinMessage(
     workspace,
     updated.telegramMessageId,
-    bulletinSummaryText(updated, bulletinScriptOf(updated), "Reddedildi", workspace),
+    bulletinSummaryText(updated, bulletinScriptOf(updated), "Reddedildi"),
     emptyKeyboard(),
   ).catch(() => undefined);
   return prisma.bulletin.findUniqueOrThrow({ where: { id } });

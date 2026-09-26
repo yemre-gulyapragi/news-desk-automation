@@ -1,7 +1,14 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
-import type { ScriptSegment } from "@/lib/bulletin/script";
+import {
+  ANCHOR_ROLES,
+  CAM_VO_GAP_SEC,
+  SEGMENT_GAP_SEC,
+  type AnchorRole,
+  type ScriptSegment,
+  type SegmentKind,
+} from "@/lib/bulletin/script";
 import { probe, requireFfmpeg, resolveBinary, run } from "@/lib/video";
 
 export type TtsProvider = "edge" | "piper";
@@ -16,12 +23,19 @@ export type WordTiming = {
 
 export type SegmentTiming = {
   segment: number;
-  kind: ScriptSegment["kind"];
+  kind: SegmentKind;
+  role: AnchorRole;
+  index: number;
   draftId: string;
   text: string;
   start: number;
   end: number;
 };
+
+/** Spikerin kamerada okuduğu parçaların arka arkaya birleşmiş sesi (dudak senkronu girdisi). */
+export type AnchorClip = { segment: number; start: number; end: number };
+export type AnchorAudioTrack = { path: string; duration: number; clips: AnchorClip[] };
+export type AnchorAudio = Partial<Record<AnchorRole, AnchorAudioTrack>>;
 
 export type TtsResult = {
   provider: TtsProvider;
@@ -30,20 +44,32 @@ export type TtsResult = {
   duration: number;
   words: WordTiming[];
   segments: SegmentTiming[];
+  anchorAudio: AnchorAudio;
   warnings: string[];
 };
 
-export type VoiceGender = "female" | "male";
-/** Kadın: ana spiker (Faz 3). Erkek: yedek Wav2Lip spikeri. */
-export const EDGE_VOICES: Record<VoiceGender, string> = {
+export const EDGE_VOICES: Record<AnchorRole, string> = {
   female: "tr-TR-EmelNeural",
   male: "tr-TR-AhmetNeural",
 };
-export const EDGE_VOICE = EDGE_VOICES.female;
 export const EDGE_RATE = "+10%";
 export const PIPER_DEFAULT_VOICE = "tr_TR-fahrettin-medium";
-const SEGMENT_GAP_SEC = 0.35;
+/** Spiker sesinde kamera parçaları arasındaki sessizlik. */
+const ANCHOR_CLIP_GAP_SEC = 0.25;
 const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads");
+
+export function isOnCamera(kind: SegmentKind) {
+  return kind !== "vo";
+}
+
+export function parseAnchorAudio(raw: string): AnchorAudio {
+  try {
+    const data = JSON.parse(raw || "{}") as AnchorAudio;
+    return data && typeof data === "object" ? data : {};
+  } catch {
+    return {};
+  }
+}
 
 const EDGE_PY = `
 import asyncio, json, sys
@@ -198,10 +224,13 @@ async function synthesizePiper(piper: string, text: string, dir: string, name: s
   return { file: wav, words: [] as RawWord[] };
 }
 
-async function concatAudio(files: string[], output: string) {
+/** Parçaları sırayla birleştirir; her parçanın ardına gaps[i] saniye sessizlik eklenir. */
+async function concatAudio(files: string[], gaps: number[], output: string) {
   const { ffmpeg } = await requireFfmpeg();
   const inputs = files.flatMap((file) => ["-i", file]);
-  const chains = files.map((_, i) => `[${i}:a]aresample=48000,aformat=channel_layouts=stereo,apad=pad_dur=${SEGMENT_GAP_SEC}[a${i}]`);
+  const chains = files.map(
+    (_, i) => `[${i}:a]aresample=48000,aformat=channel_layouts=stereo,apad=pad_dur=${Math.max(0.02, gaps[i] ?? 0).toFixed(3)}[a${i}]`,
+  );
   const filter = `${chains.join(";")};${files.map((_, i) => `[a${i}]`).join("")}concat=n=${files.length}:v=0:a=1[out]`;
   await run(
     ffmpeg,
@@ -219,32 +248,85 @@ export async function ttsAvailability() {
   };
 }
 
+function gapAfter(segments: ScriptSegment[], index: number) {
+  const current = segments[index];
+  const next = segments[index + 1];
+  if (!next) return SEGMENT_GAP_SEC;
+  return current.kind === "cam" && next.kind === "vo" && current.index === next.index ? CAM_VO_GAP_SEC : SEGMENT_GAP_SEC;
+}
+
+type Piece = { file: string; words: RawWord[]; duration: number };
+
+/** Her spiker için yalnızca kamerada okuduğu parçaları birleştirir (dudak senkronu bu sese göre üretilir). */
+async function buildAnchorAudio(bulletinId: string, segments: ScriptSegment[], pieces: Piece[]): Promise<AnchorAudio> {
+  const result: AnchorAudio = {};
+  const stamp = Date.now();
+  for (const role of ANCHOR_ROLES) {
+    const indexes = segments.map((segment, i) => (segment.role === role && isOnCamera(segment.kind) ? i : -1)).filter((i) => i >= 0);
+    if (!indexes.length) continue;
+    const filename = `bulten-${bulletinId}-kamera-${role}-${stamp}.m4a`;
+    const output = path.join(UPLOAD_DIR, filename);
+    const gaps = indexes.map(() => ANCHOR_CLIP_GAP_SEC);
+    await concatAudio(
+      indexes.map((i) => pieces[i].file),
+      gaps,
+      output,
+    );
+    const clips: AnchorClip[] = [];
+    let offset = 0;
+    for (const i of indexes) {
+      clips.push({ segment: i, start: offset, end: offset + pieces[i].duration });
+      offset += pieces[i].duration + ANCHOR_CLIP_GAP_SEC;
+    }
+    const info = await probe(output);
+    result[role] = {
+      path: `/uploads/${filename}`,
+      duration: Number.isFinite(info.duration) && info.duration > 0 ? info.duration : offset,
+      clips,
+    };
+  }
+  return result;
+}
+
 /**
- * Segmentleri tek tek seslendirir, aralarına kısa boşluk koyup birleştirir.
- * Sıra: Edge (python modülü, kelime zamanlı) → Edge CLI (cümle bazlı) → Piper.
+ * Segmentleri kendi spikerinin sesiyle tek tek seslendirir, aralarına kısa boşluk koyup birleştirir.
+ * Sıra: Edge (python modülü, kelime zamanlı) → Edge CLI (cümle bazlı) → Piper (tek ses).
  */
 export async function synthesizeBulletin(input: {
   bulletinId: string;
   segments: ScriptSegment[];
   prefer?: TtsProvider;
-  /** Spikerle eşleşen ses cinsiyeti; varsayılan kadın. */
-  gender?: VoiceGender;
 }): Promise<TtsResult> {
   await mkdir(UPLOAD_DIR, { recursive: true });
   const tmp = await mkdtemp(path.join(os.tmpdir(), "bulten-tts-"));
   const warnings: string[] = [];
-  const gender: VoiceGender = input.gender || "female";
-  const edgeVoice = EDGE_VOICES[gender];
   try {
     const python = await findPython();
     const cli = await findEdgeCli();
     const piper = await findPiper();
 
-    type Engine = { provider: TtsProvider; voice: string; fn: (text: string, name: string) => Promise<{ file: string; words: RawWord[] }> };
+    type Engine = {
+      provider: TtsProvider;
+      voice: string;
+      fn: (text: string, role: AnchorRole, name: string) => Promise<{ file: string; words: RawWord[] }>;
+    };
+    const edgeLabel = ANCHOR_ROLES.map((role) => EDGE_VOICES[role]).join(" + ");
     const engines: Engine[] = [];
-    if (python) engines.push({ provider: "edge", voice: edgeVoice, fn: (text, name) => synthesizeEdgePython(python, edgeVoice, text, tmp, name) });
-    if (cli) engines.push({ provider: "edge", voice: edgeVoice, fn: (text, name) => synthesizeEdgeCli(cli, edgeVoice, text, tmp, name) });
-    if (piper) engines.push({ provider: "piper", voice: PIPER_DEFAULT_VOICE, fn: (text, name) => synthesizePiper(piper, text, tmp, name) });
+    if (python) {
+      engines.push({
+        provider: "edge",
+        voice: edgeLabel,
+        fn: (text, role, name) => synthesizeEdgePython(python, EDGE_VOICES[role], text, tmp, name),
+      });
+    }
+    if (cli) {
+      engines.push({
+        provider: "edge",
+        voice: edgeLabel,
+        fn: (text, role, name) => synthesizeEdgeCli(cli, EDGE_VOICES[role], text, tmp, name),
+      });
+    }
+    if (piper) engines.push({ provider: "piper", voice: PIPER_DEFAULT_VOICE, fn: (text, _role, name) => synthesizePiper(piper, text, tmp, name) });
     if (input.prefer === "piper") engines.sort((a, b) => (a.provider === "piper" ? -1 : b.provider === "piper" ? 1 : 0));
 
     if (!engines.length) {
@@ -256,16 +338,22 @@ export async function synthesizeBulletin(input: {
     let lastError = "";
     for (const engine of engines) {
       try {
-        const pieces: { file: string; words: RawWord[]; duration: number }[] = [];
+        const pieces: Piece[] = [];
         for (let i = 0; i < input.segments.length; i += 1) {
-          const piece = await engine.fn(input.segments[i].text, `seg-${i}`);
+          const segment = input.segments[i];
+          const piece = await engine.fn(segment.text, segment.role, `seg-${i}`);
           const info = await probe(piece.file);
           if (!Number.isFinite(info.duration) || info.duration <= 0) throw new Error("Segment sesi okunamadı");
           pieces.push({ ...piece, duration: info.duration });
         }
+        const gaps = input.segments.map((_, i) => gapAfter(input.segments, i));
         const filename = `bulten-${input.bulletinId}-${Date.now()}.m4a`;
         const output = path.join(UPLOAD_DIR, filename);
-        await concatAudio(pieces.map((piece) => piece.file), output);
+        await concatAudio(
+          pieces.map((piece) => piece.file),
+          gaps,
+          output,
+        );
         const final = await probe(output);
 
         const words: WordTiming[] = [];
@@ -279,18 +367,24 @@ export async function synthesizeBulletin(input: {
           for (const word of aligned) {
             words.push({ word: word.word, start: start + word.start, end: start + word.end, segment: index });
           }
-          segments.push({ segment: index, kind: segment.kind, draftId: segment.draftId, text: segment.text, start, end });
-          offset = end + SEGMENT_GAP_SEC;
+          segments.push({
+            segment: index,
+            kind: segment.kind,
+            role: segment.role,
+            index: segment.index,
+            draftId: segment.draftId,
+            text: segment.text,
+            start,
+            end,
+          });
+          offset = end + Math.max(0.02, gaps[index]);
         });
+        const anchorAudio = await buildAnchorAudio(input.bulletinId, input.segments, pieces);
         if (engine.provider === "edge" && !pieces.some((piece) => piece.words.length)) {
           warnings.push("Edge TTS kelime zamanları alınamadı (python edge_tts modülü yok); altyazı zamanları tahmini.");
         }
         if (engine.provider === "piper") {
-          warnings.push(
-            gender === "female"
-              ? "Ana ses (Edge) çalışmadı, yedek Piper (erkek) sesi kullanıldı; altyazı zamanları tahmini."
-              : "Edge çalışmadı, yedek Piper sesi kullanıldı; altyazı zamanları tahmini.",
-          );
+          warnings.push("Edge çalışmadı, yedek Piper sesi kullanıldı: iki spiker aynı sesle okur, altyazı zamanları tahmini.");
         }
         return {
           provider: engine.provider,
@@ -299,6 +393,7 @@ export async function synthesizeBulletin(input: {
           duration: Number.isFinite(final.duration) && final.duration > 0 ? final.duration : offset,
           words,
           segments,
+          anchorAudio,
           warnings,
         };
       } catch (error) {
@@ -311,3 +406,4 @@ export async function synthesizeBulletin(input: {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   }
 }
+

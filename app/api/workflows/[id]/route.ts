@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { newJobToken } from "@/lib/bulletin/jobs";
+import { newJobToken } from "@/lib/bulletin/avatar/kaggle";
 import { prisma } from "@/lib/db";
 import { withIdentityDefaults } from "@/lib/prompt";
 import { probeSiteEndpoint } from "@/lib/site-publish";
@@ -20,6 +20,8 @@ type BulletinFields = {
   anchorPrimaryName: string;
   anchorSecondaryName: string;
   kaggleJobToken: string;
+  anchorEngine: string;
+  didApiKey: string;
 };
 
 function bulletinFields(workspace: BulletinFields) {
@@ -31,11 +33,14 @@ function bulletinFields(workspace: BulletinFields) {
     bulletinAutoPublish: workspace.bulletinAutoPublish,
     bulletinNewsCount: workspace.bulletinNewsCount,
     bulletinDurationSec: workspace.bulletinDurationSec,
-    bulletinAnchorMode: workspace.bulletinAnchorMode,
+    bulletinAnchorMode: workspace.bulletinAnchorMode === "none" ? "none" : "auto",
     anchorPrimaryName: workspace.anchorPrimaryName,
     anchorSecondaryName: workspace.anchorSecondaryName,
     kaggleJobToken: workspace.kaggleJobToken ? "••••••••" : "",
     hasKaggleJobToken: Boolean(workspace.kaggleJobToken),
+    anchorEngine: workspace.anchorEngine === "did" ? "did" : "kaggle",
+    didApiKey: workspace.didApiKey ? "••••••••" : "",
+    hasDidApiKey: Boolean(workspace.didApiKey),
   };
 }
 
@@ -124,9 +129,16 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         typeof body.bulletinAutoPublish === "boolean" ? body.bulletinAutoPublish : workspace.bulletinAutoPublish,
       bulletinNewsCount: clampInt(body.bulletinNewsCount, workspace.bulletinNewsCount, 3, 8),
       bulletinDurationSec: clampInt(body.bulletinDurationSec, workspace.bulletinDurationSec, 30, 90),
-      bulletinAnchorMode: ["auto", "none", "wav2lip", "kaggle"].includes(String(body.bulletinAnchorMode))
+      bulletinAnchorMode: ["auto", "none"].includes(String(body.bulletinAnchorMode))
         ? String(body.bulletinAnchorMode)
         : workspace.bulletinAnchorMode,
+      anchorEngine: ["kaggle", "did"].includes(String(body.anchorEngine)) ? String(body.anchorEngine) : workspace.anchorEngine,
+      didApiKey:
+        body.didApiKey === "sil"
+          ? ""
+          : body.didApiKey && body.didApiKey !== "••••••••"
+            ? String(body.didApiKey).trim()
+            : workspace.didApiKey,
       anchorPrimaryName: String(body.anchorPrimaryName ?? workspace.anchorPrimaryName),
       anchorSecondaryName: String(body.anchorSecondaryName ?? workspace.anchorSecondaryName),
       kaggleJobToken:

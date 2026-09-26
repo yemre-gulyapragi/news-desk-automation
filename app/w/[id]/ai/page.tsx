@@ -70,6 +70,9 @@ export default function AiPage() {
   const [kaggleTokenPlain, setKaggleTokenPlain] = useState("");
   const [anchorPrimaryName, setAnchorPrimaryName] = useState("");
   const [anchorSecondaryName, setAnchorSecondaryName] = useState("");
+  const [anchorEngine, setAnchorEngine] = useState("kaggle");
+  const [didApiKey, setDidApiKey] = useState("");
+  const [hasDidApiKey, setHasDidApiKey] = useState(false);
 
   async function load() {
     const [aiResponse, identityResponse, settingsResponse] = await Promise.all([
@@ -109,6 +112,9 @@ export default function AiPage() {
     setHasKaggleJobToken(Boolean(identity.hasKaggleJobToken));
     setAnchorPrimaryName(identity.anchorPrimaryName || "");
     setAnchorSecondaryName(identity.anchorSecondaryName || "");
+    setAnchorEngine(identity.anchorEngine === "did" ? "did" : "kaggle");
+    setDidApiKey(identity.didApiKey || "");
+    setHasDidApiKey(Boolean(identity.hasDidApiKey));
     const settings = await settingsResponse.json();
     setIngestIntervalMin(settings.ingestIntervalMin || 60);
   }
@@ -145,9 +151,15 @@ export default function AiPage() {
         bulletinAnchorMode,
         anchorPrimaryName,
         anchorSecondaryName,
+        anchorEngine,
+        didApiKey,
       }),
     });
     const saved = await response.json();
+    if (typeof saved.hasDidApiKey === "boolean") {
+      setHasDidApiKey(saved.hasDidApiKey);
+      setDidApiKey(saved.didApiKey || "");
+    }
     await fetch("/api/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -354,9 +366,9 @@ export default function AiPage() {
         <div>
           <h3 className="font-medium">Akşam bülteni</h3>
           <p className="mt-1 text-sm text-muted">
-            Günde bir kez, günün yayınlanmış haberlerinden 45 saniyelik dikey video bülten üretir. Hazırlık saatinde
-            haber seçilir, metin ve ses üretilir, video Telegram’a onaya düşer; yayın saatinde Reels + hikaye + Facebook’a
-            gider.
+            Günde bir kez, günün haberlerinden TV haberi tarzında dikey video bülten üretir: kadın ve erkek spiker haberleri
+            sırayla sunar, her haberde spiker ilk cümleyi kamerada okur, ardından haberin kendi videosu/fotoğrafı tam ekran
+            gelir. Video Telegram’a onaya düşer; yayın saatinde Reels + hikaye + Facebook’a gider.
           </p>
         </div>
         <label className="flex items-center gap-2 text-sm">
@@ -380,7 +392,7 @@ export default function AiPage() {
             />
           </label>
           <label className="grid gap-1 text-sm">
-            Ana spiker gelmezse yedeğe geçiş (yayına kaç dk kala)
+            Spiker videoları gelmezse beklemeyi bırak (yayına kaç dk kala)
             <input
               className="field"
               type="number"
@@ -421,19 +433,43 @@ export default function AiPage() {
           <label className="grid gap-1 text-sm">
             Spiker
             <select className="field" value={bulletinAnchorMode} onChange={(e) => setBulletinAnchorMode(e.target.value)}>
-              <option value="auto">Otomatik — ana kadın spiker (Kaggle), gelmezse yedek erkek, o da yoksa marka kartı</option>
-              <option value="kaggle">Ana kadın spiker (Kaggle GPU); gelmezse yedek</option>
-              <option value="wav2lip">Yedek erkek spiker (Wav2Lip)</option>
-              <option value="none">Yok — marka kartı</option>
+              <option value="auto">İki spiker (kadın + erkek); gelmeyenin yerine haber görüntüsü</option>
+              <option value="none">Spikersiz — haber görüntüsü + dış ses</option>
             </select>
           </label>
           <label className="grid gap-1 text-sm">
-            Ana spiker adı (ekranda görünür)
-            <input className="field" value={anchorPrimaryName} onChange={(e) => setAnchorPrimaryName(e.target.value)} placeholder="Kadın spiker" />
+            Kadın spiker adı (ekranda görünür)
+            <input className="field" value={anchorPrimaryName} onChange={(e) => setAnchorPrimaryName(e.target.value)} placeholder="Boş bırakılırsa ad gösterilmez" />
           </label>
           <label className="grid gap-1 text-sm">
-            Yedek spiker adı (ekranda görünür)
-            <input className="field" value={anchorSecondaryName} onChange={(e) => setAnchorSecondaryName(e.target.value)} placeholder="Erkek spiker" />
+            Erkek spiker adı (ekranda görünür)
+            <input className="field" value={anchorSecondaryName} onChange={(e) => setAnchorSecondaryName(e.target.value)} placeholder="Boş bırakılırsa ad gösterilmez" />
+          </label>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="grid gap-1 text-sm">
+            Spikerleri konuşturan motor
+            <select className="field" value={anchorEngine} onChange={(e) => setAnchorEngine(e.target.value)}>
+              <option value="kaggle">Kaggle GPU (SadTalker) — ücretsiz, zamanlanmış not defteri gerekir</option>
+              <option value="did">D-ID — ücretli, daha doğal; API anahtarı gerekir</option>
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm">
+            D-ID API anahtarı (Studio → Account Settings → API key, “KULLANICI:ŞİFRE”)
+            <div className="flex gap-2">
+              <input
+                className="field flex-1"
+                value={didApiKey}
+                onChange={(e) => setDidApiKey(e.target.value)}
+                placeholder={hasDidApiKey ? "tanımlı" : "yapıştır"}
+                autoComplete="off"
+              />
+              {hasDidApiKey ? (
+                <button className="btn-danger btn" type="button" onClick={() => setDidApiKey("sil")}>
+                  Sil
+                </button>
+              ) : null}
+            </div>
           </label>
         </div>
         <div className="rounded-xl border border-line p-3">
@@ -466,8 +502,9 @@ export default function AiPage() {
           </div>
         </div>
         <p className="text-xs text-muted">
-          Ses spikerle eşleşir: ana spiker ve spikersizde Edge tr-TR-EmelNeural (kadın), yedek spikerde tr-TR-AhmetNeural (erkek); +%10 hız, yedek Piper.
-          Ana spiker yayına {bulletinFallbackMinutes} dk kala gelmezse yedeğe geçilir. Referans görsel, baz video ve Wav2Lip kurulumu Bülten sayfasındaki spiker kartlarından yönetilir.
+          Sesler: kadın spiker Edge tr-TR-EmelNeural, erkek spiker tr-TR-AhmetNeural (+%10 hız; Edge yoksa Piper tek ses).
+          Spiker videoları yayına {bulletinFallbackMinutes} dk kala gelmezse gelmeyenin yerine haber görüntüsü kullanılır.
+          Spiker fotoğrafları Bülten sayfasındaki Spikerler kartından yüklenir. D-ID seçiliyse Kaggle anahtarı gerekmez.
         </p>
         <button className="btn-accent btn" type="button" onClick={saveIdentity}>
           Bülten ayarlarını kaydet

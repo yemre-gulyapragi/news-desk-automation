@@ -104,5 +104,5 @@ export async function publishBulletin(
 }
 
 export function bulletinScriptOf(bulletin: Bulletin): BulletinScript {
-  return parseScript(bulletin.script) || { intro: "", items: [], outro: "" };
+  return parseScript(bulletin.script) || { intro: "", introMale: "", items: [], outro: "", outroMale: "" };
 }

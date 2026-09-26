@@ -34,21 +34,28 @@ type Settings = {
   bulletinNewsCount: number;
   bulletinDurationSec: number;
   bulletinAnchorMode: string;
+  anchorEngine: string;
   anchorPrimaryName: string;
   anchorSecondaryName: string;
   hasTelegram: boolean;
 };
 
-type AnchorStatus = {
-  baseVideo: { exists: boolean; path: string; duration: number; width: number; height: number };
-  facesCached: boolean;
-  wav2lip: { ok: boolean; missing: string[]; dir: string; python: string; checkpoint: string };
-  preparing: boolean;
-  prepareError: string;
-  prepareInfo: string;
-  ready: boolean;
-  primary: { exists: boolean; url: string };
-  kaggle: { ok: boolean; missing: string[] };
+type Role = "female" | "male";
+const ROLES: Role[] = ["female", "male"];
+
+type AnchorSetup = {
+  mode: string;
+  engine: "kaggle" | "did";
+  readiness: { engine: string; ok: boolean; missing: string[] };
+  roles: Record<Role, { exists: boolean; url: string; width: number; height: number; label: string; name: string }>;
+};
+
+const ENGINE_TEXT: Record<string, string> = { kaggle: "Kaggle (SadTalker, ücretsiz)", did: "D-ID (ücretli)" };
+const JOB_TEXT: Record<string, string> = {
+  pending: "üretiliyor",
+  ready: "hazır",
+  failed: "başarısız",
+  skipped: "gelmedi, yerine görüntü",
 };
 
 type Payload = {
@@ -107,16 +114,18 @@ function time(value: string | Date | null | undefined) {
   return new Date(value).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Istanbul" });
 }
 
-function anchorText(provider: string, name: string) {
-  if (provider === "wav2lip") return `yedek erkek${name ? ` · ${name}` : ""} (Wav2Lip)`;
-  if (provider === "kaggle") return `ana${name ? ` · ${name}` : ""} (Kaggle)`;
-  return "yok (marka kartı)";
-}
-
 function voiceText(provider: string, voice: string) {
   if (!provider) return "—";
   if (provider === "piper") return `Piper · ${voice}`;
-  return `Edge · ${voice.replace(/^tr-TR-/, "").replace(/Neural$/, "")}`;
+  return `Edge · ${voice
+    .split("+")
+    .map((part) => part.trim().replace(/^tr-TR-/, "").replace(/Neural$/, ""))
+    .join(" + ")}`;
+}
+
+/** Haberler sırayla: 1, 3, 5 kadın; 2, 4 erkek spiker (lib/bulletin/script.ts itemRole). */
+function roleOfItem(index: number): Role {
+  return index % 2 === 0 ? "female" : "male";
 }
 
 export default function BulletinPage() {
@@ -130,18 +139,15 @@ export default function BulletinPage() {
   const [items, setItems] = useState<ScriptItemEdit[]>([]);
   const [replacing, setReplacing] = useState<Record<string, string>>({});
   const [showLog, setShowLog] = useState(false);
-  const [anchor, setAnchor] = useState<AnchorStatus | null>(null);
-  const [anchorFile, setAnchorFile] = useState<File | null>(null);
-  const [primaryFile, setPrimaryFile] = useState<File | null>(null);
-  // Referans görsel yeniden yüklendiğinde tarayıcı önbelleğini kırmak için
-  const [anchorVersion, setAnchorVersion] = useState(0);
+  const [anchor, setAnchor] = useState<AnchorSetup | null>(null);
+  const [anchorFiles, setAnchorFiles] = useState<Record<Role, File | null>>({ female: null, male: null });
   const [anchorBusy, setAnchorBusy] = useState("");
   const [anchorMessage, setAnchorMessage] = useState("");
   const editedRef = useRef(false);
 
   const loadAnchor = useCallback(async () => {
     const response = await fetch(`/api/bulletins/anchor?workspaceId=${id}`, { cache: "no-store" });
-    if (response.ok) setAnchor((await response.json()) as AnchorStatus);
+    if (response.ok) setAnchor((await response.json()) as AnchorSetup);
   }, [id]);
 
   const load = useCallback(async () => {
@@ -156,13 +162,6 @@ export default function BulletinPage() {
     await loadAnchor();
   }, [id, dateParam, loadAnchor]);
 
-  // Baz video hazırlanırken durumu yenile
-  useEffect(() => {
-    if (!anchor?.preparing) return;
-    const timer = setInterval(loadAnchor, 6000);
-    return () => clearInterval(timer);
-  }, [anchor?.preparing, loadAnchor]);
-
   async function anchorAction(label: string, request: () => Promise<Response>, ok: string) {
     setAnchorBusy(label);
     setAnchorMessage("");
@@ -170,14 +169,12 @@ export default function BulletinPage() {
       const response = await request();
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) setAnchorMessage(payload.error || "İşlem başarısız");
-      else setAnchorMessage(ok);
+      else setAnchorMessage(payload.warning ? `${ok} ${payload.warning}` : ok);
     } catch (error) {
       setAnchorMessage(error instanceof Error ? error.message : "İşlem başarısız");
     }
     setAnchorBusy("");
-    setAnchorFile(null);
-    setPrimaryFile(null);
-    setAnchorVersion((value) => value + 1);
+    setAnchorFiles({ female: null, male: null });
     await loadAnchor();
   }
 
@@ -308,9 +305,7 @@ export default function BulletinPage() {
               </div>
               <div className="flex flex-wrap gap-2 text-xs text-muted">
                 <span className="rounded-full border border-line px-3 py-1">Ses: {voiceText(bulletin.ttsProvider, bulletin.voice)}</span>
-                <span className="rounded-full border border-line px-3 py-1">
-                  Spiker: {anchorText(bulletin.avatarProvider, bulletin.anchorName || "")}
-                </span>
+                <span className="rounded-full border border-line px-3 py-1">Spiker: {bulletin.anchorSummary}</span>
                 {bulletin.audioDuration ? (
                   <span className="rounded-full border border-line px-3 py-1">Süre: {bulletin.audioDuration.toFixed(1)} sn</span>
                 ) : null}
@@ -340,18 +335,37 @@ export default function BulletinPage() {
             {bulletin.error ? <p className="mt-3 text-sm text-danger">{bulletin.error}</p> : null}
             {producing ? (
               <p className="mt-3 text-sm text-muted">
-                {bulletin.status === "avatar_pending" && bulletin.avatarProvider === "kaggle"
-                  ? `Ana spiker Kaggle'da üretiliyor. ${
-                      bulletin.avatarClaimedAt ? `Kaggle işi ${time(bulletin.avatarClaimedAt)}'de aldı.` : "Henüz alınmadı; not defteri zamanında çalışmalı."
-                    } Video ${bulletin.fallbackAt ? time(bulletin.fallbackAt) : "yedeğe geçiş saatine"}'e kadar gelmezse yedeğe geçilir.`
-                  : bulletin.status === "avatar_pending"
-                    ? "Spiker render ediliyor (Wav2Lip, CPU; birkaç dakika sürer). Sayfa kendini yeniler."
-                    : "Üretim sürüyor; sayfa kendini yeniler."}
+                {bulletin.status === "avatar_pending"
+                  ? `Spiker videoları ${bulletin.avatarProvider === "did" ? "D-ID'de" : "Kaggle'da"} üretiliyor. ${
+                      bulletin.avatarProvider === "kaggle"
+                        ? bulletin.avatarClaimedAt
+                          ? `Kaggle işi ${time(bulletin.avatarClaimedAt)}'de aldı.`
+                          : "Henüz alınmadı; not defteri zamanında çalışmalı."
+                        : ""
+                    } ${bulletin.fallbackAt ? time(bulletin.fallbackAt) : "Yedeğe geçiş saatine"}'e kadar gelmeyen spikerin yerine haber görüntüsü kullanılır.`
+                  : "Üretim sürüyor; sayfa kendini yeniler."}
               </p>
+            ) : null}
+            {bulletin.anchors.some((item) => item.status) ? (
+              <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                {bulletin.anchors
+                  .filter((item) => item.status)
+                  .map((item) => (
+                    <span
+                      key={item.role}
+                      className={`rounded-full px-3 py-1 ${
+                        item.status === "ready" ? "bg-ok/20 text-ok" : item.status === "pending" ? "bg-accent/20 text-accent" : "bg-hold/20 text-hold"
+                      }`}
+                      title={item.error || undefined}
+                    >
+                      {item.role === "female" ? "Kadın" : "Erkek"} spiker{item.name ? ` (${item.name})` : ""}: {JOB_TEXT[item.status] || item.status}
+                    </span>
+                  ))}
+              </div>
             ) : null}
             {bulletin.avatarJobError ? <p className="mt-2 text-sm text-danger">Kaggle: {bulletin.avatarJobError}</p> : null}
             {bulletin.avatarFallbackAt ? (
-              <p className="mt-2 text-xs text-hold">{`Ana spiker gelmedi; ${time(bulletin.avatarFallbackAt)}'de yedeğe geçildi.`}</p>
+              <p className="mt-2 text-xs text-hold">{`Spiker beklemesi ${time(bulletin.avatarFallbackAt)}'de bırakıldı; gelmeyenin yerine haber görüntüsü kullanıldı.`}</p>
             ) : null}
 
             <div className="mt-4 flex flex-wrap gap-2">
@@ -370,14 +384,14 @@ export default function BulletinPage() {
                   {busy === "publish" ? "Yayınlanıyor…" : "Eksikleri yeniden yayınla"}
                 </button>
               ) : null}
-              {bulletin.status === "avatar_pending" && bulletin.avatarProvider === "kaggle" ? (
+              {bulletin.status === "avatar_pending" ? (
                 <button
                   className="btn"
                   type="button"
                   disabled={Boolean(busy)}
-                  onClick={() => call("fallback", () => patch({ action: "fallback" }), "Yedeğe geçildi; üretim sürüyor.")}
+                  onClick={() => call("fallback", () => patch({ action: "fallback" }), "Beklemeden çıkıldı; montaj sürüyor.")}
                 >
-                  {busy === "fallback" ? "…" : "Beklemeyi bırak, yedeğe geç"}
+                  {busy === "fallback" ? "…" : "Spikerleri bekleme, gelenlerle devam et"}
                 </button>
               ) : null}
               {canEdit && !producing ? (
@@ -436,6 +450,18 @@ export default function BulletinPage() {
               {bulletin.audioUrl ? (
                 <audio key={bulletin.audioUrl} src={bulletin.audioUrl} controls className="mt-3 w-full" />
               ) : null}
+              {bulletin.anchors.some((item) => item.videoUrl) ? (
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {bulletin.anchors
+                    .filter((item) => item.videoUrl)
+                    .map((item) => (
+                      <div key={item.role}>
+                        <p className="mb-1 text-xs text-muted">{item.role === "female" ? "Kadın" : "Erkek"} spiker videosu</p>
+                        <video src={item.videoUrl} controls playsInline className="aspect-[9/16] w-full rounded-lg bg-black object-contain" />
+                      </div>
+                    ))}
+                </div>
+              ) : null}
               <p className="mt-3 text-xs text-muted">
                 Caption: {bulletin.script.items.length} manşet + “Bu bültende yapay zeka spiker kullanılmıştır.” Link yok.
               </p>
@@ -444,7 +470,11 @@ export default function BulletinPage() {
             <section className="space-y-4">
               <div className="card p-5">
                 <h4 className="mb-3 text-sm uppercase tracking-wide text-muted">Metin</h4>
-                <p className="rounded-xl bg-[#0e1218] px-3 py-2 text-sm text-muted">{bulletin.script.intro || "—"}</p>
+                <p className="rounded-xl bg-[#0e1218] px-3 py-2 text-sm text-muted">
+                  Kadın: {bulletin.script.intro || "—"}
+                  <br />
+                  Erkek: {bulletin.script.introMale || "—"}
+                </p>
                 <div className="mt-3 space-y-4">
                   {bulletin.drafts.map((draft, index) => {
                     const item = items.find((entry) => entry.draftId === draft.id) || {
@@ -471,23 +501,24 @@ export default function BulletinPage() {
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
                             <p className="text-xs text-accent">
-                              {index + 1}. haber · kalite {draft.qualityScore} · {draft.sourceName}
+                              {index + 1}. haber · {roleOfItem(index) === "female" ? "kadın" : "erkek"} spiker · kalite {draft.qualityScore} ·{" "}
+                              {draft.sourceName}
                               {draft.hasVideo ? " · kaynak videosu var" : ""}
                             </p>
                             <p className="mt-1 text-sm font-medium">{draft.title}</p>
                           </div>
-                          <span className={`text-xs ${total > 20 ? "text-danger" : total > 18 ? "text-hold" : "text-muted"}`}>{total} kelime</span>
+                          <span className={`text-xs ${total > 18 ? "text-danger" : total > 14 ? "text-hold" : "text-muted"}`}>{total} kelime</span>
                         </div>
                         <label className="mt-3 grid gap-1 text-xs text-muted">
                           Ekran manşeti
                           <input className="field" value={item.headline} disabled={!canEdit || producing} onChange={(e) => update({ headline: e.target.value })} />
                         </label>
                         <label className="mt-2 grid gap-1 text-xs text-muted">
-                          1. cümle (manşet)
+                          1. cümle (spiker kamerada okur)
                           <input className="field" value={item.line1} disabled={!canEdit || producing} onChange={(e) => update({ line1: e.target.value })} />
                         </label>
                         <label className="mt-2 grid gap-1 text-xs text-muted">
-                          2. cümle (çarpıcı detay)
+                          2. cümle (haber görüntüsü üstünde dış ses)
                           <input className="field" value={item.line2} disabled={!canEdit || producing} onChange={(e) => update({ line2: e.target.value })} />
                         </label>
                         {canEdit && !producing && otherCandidates.length ? (
@@ -524,7 +555,11 @@ export default function BulletinPage() {
                     );
                   })}
                 </div>
-                <p className="mt-3 rounded-xl bg-[#0e1218] px-3 py-2 text-sm text-muted">{bulletin.script.outro || "—"}</p>
+                <p className="mt-3 rounded-xl bg-[#0e1218] px-3 py-2 text-sm text-muted">
+                  Kadın: {bulletin.script.outro || "—"}
+                  <br />
+                  Erkek: {bulletin.script.outroMale || "—"}
+                </p>
                 {canEdit && !producing ? (
                   <div className="mt-4 flex flex-wrap items-center gap-3">
                     <button
@@ -535,7 +570,7 @@ export default function BulletinPage() {
                     >
                       {busy === "script" ? "Üretiliyor…" : "Metni kaydet, sesi ve videoyu yeniden üret"}
                     </button>
-                    <span className="text-xs text-muted">Her haber 14-18 kelime; giriş ve kapanış sabittir.</span>
+                    <span className="text-xs text-muted">Her haber toplam 9-14 kelime; giriş ve kapanış sabittir.</span>
                   </div>
                 ) : null}
               </div>
@@ -547,202 +582,106 @@ export default function BulletinPage() {
       <section className="card mt-8 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h4 className="text-sm uppercase tracking-wide text-muted">Ana spiker (Kaggle GPU)</h4>
+            <h4 className="text-sm uppercase tracking-wide text-muted">Spikerler</h4>
             <p className="mt-1 text-sm text-muted">
-              Zamanlanmış Kaggle not defteri günün sesini ve referans yüzü çekip SadTalker ile kadın spiker videosunu üretir, panele yükler.
-              Kurulum ve örnek kod: scripts/kaggle-anchor-notebook.md.
+              Kadın ve erkek spiker haberleri sırayla sunar: 1. cümleyi kamerada okur, 2. cümlede haberin kendi videosu/fotoğrafı tam ekran
+              gelir. Her gün aynı iki fotoğraf konuşturulur. Motor:{" "}
+              {anchor ? ENGINE_TEXT[anchor.engine] : "—"} (Ayarlar → Akşam bülteni).
+              {anchor?.mode === "none" ? " Spiker ayarı kapalı: bülten görüntü + dış sesle çıkar." : ""}
             </p>
           </div>
           {anchor ? (
-            <span className={`rounded-full px-3 py-1 text-xs ${anchor.kaggle.ok ? "bg-ok/20 text-ok" : "bg-hold/20 text-hold"}`}>
-              {anchor.kaggle.ok ? "Hazır" : "Hazır değil"}
+            <span className={`rounded-full px-3 py-1 text-xs ${anchor.readiness.ok ? "bg-ok/20 text-ok" : "bg-hold/20 text-hold"}`}>
+              {anchor.readiness.ok ? "Motor hazır" : "Motor hazır değil"}
             </span>
           ) : null}
         </div>
-        {anchor ? (
-          <div className="mt-4 grid gap-2 text-sm md:grid-cols-2">
-            <div className="rounded-xl bg-[#0e1218] p-3">
-              <p className="text-xs uppercase tracking-wide text-muted">Referans yüz görseli</p>
-              {anchor.primary.exists ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={`${anchor.primary.url}?v=${anchorVersion}`} alt="" className="mt-2 h-40 rounded-lg bg-black object-contain" />
-              ) : (
-                <p className="mt-1 text-muted">Yüklenmemiş. Kameraya dönük, net, tek yüz; omuz üstü portre (jpg/png).</p>
-              )}
-            </div>
-            <div className="rounded-xl bg-[#0e1218] p-3">
-              <p className="text-xs uppercase tracking-wide text-muted">Ön koşullar</p>
-              {anchor.kaggle.ok ? (
-                <p className="mt-1 text-ok">Anahtar, görsel ve genel HTTPS adres hazır. Not defteri zamanlandığında işler çekilir.</p>
-              ) : (
-                <ul className="mt-1 list-disc space-y-1 pl-4 text-hold">
-                  {anchor.kaggle.missing.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              )}
-              <p className="mt-2 text-xs text-muted">
-                İş kuyruğu: GET /api/bulletin-jobs · yükleme: POST /api/bulletin-jobs/&lt;id&gt;/upload (Bearer anahtar).
-              </p>
-            </div>
-          </div>
+        {anchor && !anchor.readiness.ok ? (
+          <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-hold">
+            {anchor.readiness.missing.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
         ) : null}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            className="field max-w-sm"
-            disabled={Boolean(anchorBusy)}
-            onChange={(e) => setPrimaryFile(e.target.files?.[0] || null)}
-          />
-          <button
-            className="btn-accent btn"
-            type="button"
-            disabled={!primaryFile || Boolean(anchorBusy)}
-            onClick={() =>
-              anchorAction(
-                "primary",
-                () => {
-                  const form = new FormData();
-                  form.append("workspaceId", id);
-                  form.append("role", "primary");
-                  if (primaryFile) form.append("image", primaryFile);
-                  return fetch("/api/bulletins/anchor", { method: "POST", body: form });
-                },
-                "Referans görsel kaydedildi.",
-              )
-            }
-          >
-            {anchorBusy === "primary" ? "Yükleniyor…" : "Görseli yükle"}
-          </button>
-          {anchor?.primary.exists ? (
-            <button
-              className="btn-danger btn"
-              type="button"
-              disabled={Boolean(anchorBusy)}
-              onClick={() => anchorAction("primary-del", () => fetch(`/api/bulletins/anchor?workspaceId=${id}&role=primary`, { method: "DELETE" }), "Referans görsel silindi.")}
-            >
-              Sil
-            </button>
-          ) : null}
-        </div>
-      </section>
-
-      <section className="card mt-8 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h4 className="text-sm uppercase tracking-wide text-muted">Yedek spiker (Wav2Lip, CPU)</h4>
-            <p className="mt-1 text-sm text-muted">
-              Bir kez yüklenen baz spiker videosuna her gün o günün sesiyle dudak senkronu yapılır. Giriş/kapanışta tam ekran,
-              haberlerde sağ altta küçük pencere. Ayar:{" "}
-              {settings?.bulletinAnchorMode === "none"
-                ? "Yok."
-                : settings?.bulletinAnchorMode === "wav2lip"
-                  ? "Yedek erkek spiker."
-                  : settings?.bulletinAnchorMode === "kaggle"
-                    ? "Ana spiker, gelmezse yedek."
-                    : "Otomatik."}
-            </p>
-          </div>
-          {anchor ? (
-            <span className={`rounded-full px-3 py-1 text-xs ${anchor.ready ? "bg-ok/20 text-ok" : anchor.preparing ? "bg-accent/20 text-accent" : "bg-hold/20 text-hold"}`}>
-              {anchor.ready ? "Hazır" : anchor.preparing ? "Hazırlanıyor…" : "Hazır değil"}
-            </span>
-          ) : null}
-        </div>
-        {anchor ? (
-          <div className="mt-4 grid gap-2 text-sm md:grid-cols-2">
-            <div className="rounded-xl bg-[#0e1218] p-3">
-              <p className="text-xs uppercase tracking-wide text-muted">Baz video</p>
-              {anchor.baseVideo.exists ? (
-                <>
-                  <p className="mt-1">
-                    {anchor.baseVideo.width}x{anchor.baseVideo.height} · {anchor.baseVideo.duration.toFixed(1)} sn ·{" "}
-                    {anchor.facesCached ? <span className="text-ok">yüz önbelleği var</span> : <span className="text-hold">yüz önbelleği yok</span>}
+        {anchorMessage ? (
+          <p className={`mt-3 text-sm ${/başarısız|hata|olmalı|gerekli/i.test(anchorMessage) ? "text-danger" : "text-ok"}`}>{anchorMessage}</p>
+        ) : null}
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          {ROLES.map((role) => {
+            const info = anchor?.roles[role];
+            const file = anchorFiles[role];
+            return (
+              <div key={role} className="rounded-xl bg-[#0e1218] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-medium">
+                    {role === "female" ? "Kadın spiker" : "Erkek spiker"}
+                    {info?.name ? <span className="ml-2 text-muted">· {info.name}</span> : null}
                   </p>
-                  <video src={anchor.baseVideo.path} controls muted playsInline className="mt-2 h-40 rounded-lg bg-black" />
-                </>
-              ) : (
-                <p className="mt-1 text-muted">Yüklenmemiş. 45-60 sn, dikey, yüz kameraya dönük, tek kişi, sabit çekim mp4 yükle.</p>
-              )}
-            </div>
-            <div className="rounded-xl bg-[#0e1218] p-3">
-              <p className="text-xs uppercase tracking-wide text-muted">Wav2Lip kurulumu</p>
-              {anchor.wav2lip.ok ? (
-                <p className="mt-1 text-ok">Kurulu · {anchor.wav2lip.dir}</p>
-              ) : (
-                <ul className="mt-1 list-disc space-y-1 pl-4 text-hold">
-                  {anchor.wav2lip.missing.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              )}
-              <p className="mt-2 text-xs text-muted">Kurulum adımları: scripts/wav2lip-setup.md</p>
-            </div>
-          </div>
-        ) : null}
-        {anchor?.prepareInfo ? <p className="mt-3 text-sm text-muted">{anchor.prepareInfo}</p> : null}
-        {anchor?.prepareError ? <p className="mt-3 text-sm text-danger">{anchor.prepareError}</p> : null}
-        {anchorMessage ? <p className={`mt-3 text-sm ${/başarısız|hata/i.test(anchorMessage) ? "text-danger" : "text-ok"}`}>{anchorMessage}</p> : null}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <input
-            type="file"
-            accept="video/mp4,video/quicktime,video/*"
-            className="field max-w-sm"
-            disabled={Boolean(anchorBusy) || anchor?.preparing}
-            onChange={(e) => setAnchorFile(e.target.files?.[0] || null)}
-          />
-          <button
-            className="btn-accent btn"
-            type="button"
-            disabled={!anchorFile || Boolean(anchorBusy) || anchor?.preparing}
-            onClick={() =>
-              anchorAction(
-                "upload",
-                () => {
-                  const form = new FormData();
-                  form.append("workspaceId", id);
-                  if (anchorFile) form.append("video", anchorFile);
-                  return fetch("/api/bulletins/anchor", { method: "POST", body: form });
-                },
-                "Yüklendi; normalize ve yüz tespiti arka planda sürüyor.",
-              )
-            }
-          >
-            {anchorBusy === "upload" ? "Yükleniyor…" : "Yükle ve hazırla"}
-          </button>
-          {anchor?.baseVideo.exists && !anchor.facesCached ? (
-            <button
-              className="btn"
-              type="button"
-              disabled={Boolean(anchorBusy) || anchor.preparing || !anchor.wav2lip.ok}
-              onClick={() =>
-                anchorAction(
-                  "faces",
-                  () =>
-                    fetch("/api/bulletins/anchor", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ workspaceId: id, action: "faces" }),
-                    }),
-                  "Yüz tespiti arka planda başladı.",
-                )
-              }
-            >
-              Yüz önbelleğini üret
-            </button>
-          ) : null}
-          {anchor?.baseVideo.exists ? (
-            <button
-              className="btn-danger btn"
-              type="button"
-              disabled={Boolean(anchorBusy) || anchor.preparing}
-              onClick={() => anchorAction("delete", () => fetch(`/api/bulletins/anchor?workspaceId=${id}`, { method: "DELETE" }), "Baz video silindi.")}
-            >
-              Sil
-            </button>
-          ) : null}
+                  <span className={`text-xs ${info?.exists ? "text-ok" : "text-hold"}`}>{info?.exists ? "Fotoğraf var" : "Fotoğraf yok"}</span>
+                </div>
+                {info?.exists ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={info.url} alt="" className="mt-3 aspect-[9/16] w-40 rounded-lg bg-black object-cover" />
+                ) : (
+                  <p className="mt-2 text-sm text-muted">
+                    Dikey 9:16 (1080x1920), göğüsten yukarı, kameraya bakan, ağzı kapalı, yazısız stüdyo portresi yükle.
+                  </p>
+                )}
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="field max-w-full flex-1"
+                    disabled={Boolean(anchorBusy)}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0] || null;
+                      setAnchorFiles((current) => ({ ...current, [role]: picked }));
+                    }}
+                  />
+                  <button
+                    className="btn-accent btn"
+                    type="button"
+                    disabled={!file || Boolean(anchorBusy)}
+                    onClick={() =>
+                      anchorAction(
+                        `up-${role}`,
+                        () => {
+                          const form = new FormData();
+                          form.append("workspaceId", id);
+                          form.append("role", role);
+                          if (file) form.append("image", file);
+                          return fetch("/api/bulletins/anchor", { method: "POST", body: form });
+                        },
+                        "Spiker fotoğrafı kaydedildi.",
+                      )
+                    }
+                  >
+                    {anchorBusy === `up-${role}` ? "Yükleniyor…" : "Yükle"}
+                  </button>
+                  {info?.exists ? (
+                    <button
+                      className="btn-danger btn"
+                      type="button"
+                      disabled={Boolean(anchorBusy)}
+                      onClick={() =>
+                        anchorAction(
+                          `del-${role}`,
+                          () => fetch(`/api/bulletins/anchor?workspaceId=${id}&role=${role}`, { method: "DELETE" }),
+                          "Spiker fotoğrafı silindi.",
+                        )
+                      }
+                    >
+                      Sil
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
         </div>
+        <p className="mt-3 text-xs text-muted">
+          Kaggle kurulumu: scripts/kaggle-anchor-notebook.md · iş kuyruğu GET /api/bulletin-jobs, yükleme POST /api/bulletin-jobs/&lt;id&gt;/upload?role=female|male.
+        </p>
       </section>
 
       {data?.history?.length ? (

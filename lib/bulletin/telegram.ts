@@ -1,4 +1,5 @@
 import type { Bulletin, Workspace } from "@prisma/client";
+import { anchorsSummary, parseAnchorVideos } from "@/lib/bulletin/avatar";
 import type { BulletinScript } from "@/lib/bulletin/script";
 import { turkishLongDate } from "@/lib/bulletin/time";
 import { telegramCall } from "@/lib/telegram";
@@ -29,39 +30,22 @@ function telegramTarget(workspace: Workspace) {
   return { token, chatId };
 }
 
-export function anchorLabel(provider: string, anchorName = "") {
-  if (provider === "wav2lip") return `yedek erkek${anchorName ? ` · ${anchorName}` : ""} (Wav2Lip)`;
-  if (provider === "kaggle") return `ana${anchorName ? ` · ${anchorName}` : ""} (Kaggle)`;
-  return "yok (marka kartı)";
-}
-
 export function voiceLabel(provider: string, voice: string) {
   if (!provider) return "";
   if (provider === "piper") return `Piper${voice ? ` (${voice})` : ""}`;
-  const short = voice.replace(/^tr-TR-/, "").replace(/Neural$/, "");
+  const short = voice
+    .split("+")
+    .map((part) => part.trim().replace(/^tr-TR-/, "").replace(/Neural$/, ""))
+    .filter(Boolean)
+    .join(" + ");
   return `Edge${short ? ` (${short})` : ""}`;
 }
 
-export function anchorNameFor(
-  provider: string,
-  workspace: Pick<Workspace, "anchorPrimaryName" | "anchorSecondaryName">,
-) {
-  if (provider === "kaggle") return workspace.anchorPrimaryName;
-  if (provider === "wav2lip") return workspace.anchorSecondaryName;
-  return "";
-}
-
-export function bulletinSummaryText(
-  bulletin: Bulletin,
-  script: BulletinScript,
-  head: string,
-  workspace?: Pick<Workspace, "anchorPrimaryName" | "anchorSecondaryName">,
-) {
-  const anchorName = workspace ? anchorNameFor(bulletin.avatarProvider, workspace) : "";
+export function bulletinSummaryText(bulletin: Bulletin, script: BulletinScript, head: string) {
   const lines = script.items.map((item, index) => `${index + 1}. ${item.headline || item.line1}`);
   const meta = [
     bulletin.ttsProvider ? `Ses: ${voiceLabel(bulletin.ttsProvider, bulletin.voice)}` : "",
-    `Spiker: ${anchorLabel(bulletin.avatarProvider, anchorName)}`,
+    `Spiker: ${anchorsSummary(bulletin.avatarProvider, parseAnchorVideos(bulletin.anchorVideos))}`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -83,7 +67,7 @@ export async function sendBulletinForApproval(
 ) {
   const target = telegramTarget(workspace);
   if (!target) return { ok: false as const, messageId: "", error: "Telegram bağlı değil" };
-  const caption = bulletinSummaryText(bulletin, script, head, workspace);
+  const caption = bulletinSummaryText(bulletin, script, head);
   const keyboard = bulletinKeyboard(bulletin.id);
   const file = bulletin.finalVideoPath ? await readVideoFile(bulletin.finalVideoPath).catch(() => null) : null;
   if (file?.length && file.length < MAX_TELEGRAM_VIDEO) {
