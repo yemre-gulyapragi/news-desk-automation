@@ -310,7 +310,9 @@ export async function synthesizeBulletin(input: {
       voice: string;
       fn: (text: string, role: AnchorRole, name: string) => Promise<{ file: string; words: RawWord[] }>;
     };
-    const edgeLabel = ANCHOR_ROLES.map((role) => EDGE_VOICES[role]).join(" + ");
+    const edgeLabel = ANCHOR_ROLES.filter((role) => input.segments.some((segment) => segment.role === role))
+      .map((role) => EDGE_VOICES[role])
+      .join(" + ");
     const engines: Engine[] = [];
     if (python) {
       engines.push({
