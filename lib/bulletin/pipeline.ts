@@ -1,4 +1,4 @@
-﻿import type { Bulletin, Workspace } from "@prisma/client";
+import type { Bulletin, Workspace } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { anchorNotReadyReason, anchorStatus, renderWav2lipAnchor } from "@/lib/bulletin/anchor";
 import { composeBulletinVideo } from "@/lib/bulletin/compose";
@@ -31,21 +31,21 @@ import { getAiRuntime } from "@/lib/workspace";
 
 export const PRODUCING_STATUSES = ["selecting", "scripted", "voiced", "avatar_pending", "avatar_ready", "rendered"];
 const MAX_STAGE_ATTEMPTS = 3;
-/** YayÄ±n saatinden bu kadar dakika sonra hÃ¢lÃ¢ Ã¼retilmemiÅŸse o gÃ¼n iÃ§in vazgeÃ§ilir. */
+/** Yayın saatinden bu kadar dakika sonra hâlâ üretilmemişse o gün için vazgeçilir. */
 const LATE_CUTOFF_MINUTES = 180;
-/** YayÄ±na bu kadar dakikadan az kaldÄ±ysa CPU'da Wav2Lip denenmez, spikersiz devam edilir. */
+/** Yayına bu kadar dakikadan az kaldıysa CPU'da Wav2Lip denenmez, spikersiz devam edilir. */
 const ANCHOR_MIN_MINUTES_LEFT = 15;
 
 export type AnchorProvider = "kaggle" | "wav2lip" | "none";
 export type AnchorPlan = { provider: AnchorProvider; gender: VoiceGender; reason: string };
 
-/** Yedek spikere geÃ§iÅŸ saati (yayÄ±n - bulletinFallbackMinutes), dakika. */
+/** Yedek spikere geçiş saati (yayın - bulletinFallbackMinutes), dakika. */
 export function fallbackMinute(workspace: Workspace, date: string) {
   const { publishMin } = bulletinSchedule(workspace, date);
   return Math.max(0, publishMin - Math.max(5, workspace.bulletinFallbackMinutes || 30));
 }
 
-/** Ana spiker (Kaggle) iÃ§in sÃ¼re doldu mu? GeÃ§miÅŸ tarihlerde her zaman dolmuÅŸtur. */
+/** Ana spiker (Kaggle) için süre doldu mu? Geçmiş tarihlerde her zaman dolmuştur. */
 export function fallbackDue(workspace: Workspace, date: string, now = new Date()) {
   const today = istanbulDate(now);
   if (date < today) return true;
@@ -54,9 +54,9 @@ export function fallbackDue(workspace: Workspace, date: string, now = new Date()
 }
 
 /**
- * Spiker planÄ±: ayar + kurulum/baz video durumu + kalan sÃ¼re. TTS cinsiyeti buna gÃ¶re seÃ§ilir.
- * Ã–ncelik (auto): Kaggle ana spiker â†’ Wav2Lip yedek â†’ marka kartÄ±.
- * skipKaggle: yedeÄŸe dÃ¼ÅŸÃ¼lmÃ¼ÅŸ bÃ¼lten bir daha Kaggle'Ä± beklemez.
+ * Spiker planı: ayar + kurulum/baz video durumu + kalan süre. TTS cinsiyeti buna göre seçilir.
+ * Öncelik (auto): Kaggle ana spiker → Wav2Lip yedek → marka kartı.
+ * skipKaggle: yedeğe düşülmüş bülten bir daha Kaggle'ı beklemez.
  */
 export async function planAnchor(
   workspace: Workspace,
@@ -64,9 +64,9 @@ export async function planAnchor(
   opts?: { skipKaggle?: boolean },
 ): Promise<AnchorPlan> {
   const mode = workspace.bulletinAnchorMode || "auto";
-  if (mode === "none") return { provider: "none", gender: "female", reason: "Spiker ayarÄ±: yok" };
+  if (mode === "none") return { provider: "none", gender: "female", reason: "Spiker ayarı: yok" };
   const status = await anchorStatus(workspace.id, workspace.kaggleJobToken).catch(() => null);
-  if (!status) return { provider: "none", gender: "female", reason: "Spiker durumu okunamadÄ±" };
+  if (!status) return { provider: "none", gender: "female", reason: "Spiker durumu okunamadı" };
 
   if ((mode === "auto" || mode === "kaggle") && !opts?.skipKaggle) {
     if (status.kaggle.ok && !fallbackDue(workspace, date)) {
@@ -78,8 +78,8 @@ export async function planAnchor(
       ? opts?.skipKaggle
         ? "ana spiker gelmedi"
         : !status.kaggle.ok
-          ? `ana spiker hazÄ±r deÄŸil (${status.kaggle.missing[0] || "eksik"})`
-          : "ana spiker iÃ§in sÃ¼re geÃ§miÅŸ"
+          ? `ana spiker hazır değil (${status.kaggle.missing[0] || "eksik"})`
+          : "ana spiker için süre geçmiş"
       : "";
 
   if (mode === "auto" || mode === "wav2lip" || mode === "kaggle") {
@@ -91,12 +91,12 @@ export async function planAnchor(
       const { publishMin } = bulletinSchedule(workspace, date);
       const left = publishMin - nowMinutes();
       if (left >= 0 && left < ANCHOR_MIN_MINUTES_LEFT) {
-        return { provider: "none", gender: "female", reason: `YayÄ±na ${left} dk kaldÄ±; Wav2Lip iÃ§in sÃ¼re yetersiz.` };
+        return { provider: "none", gender: "female", reason: `Yayına ${left} dk kaldı; Wav2Lip için süre yetersiz.` };
       }
     }
     return { provider: "wav2lip", gender: "male", reason: kaggleNote };
   }
-  return { provider: "none", gender: "female", reason: "Spiker ayarÄ± tanÄ±nmadÄ±" };
+  return { provider: "none", gender: "female", reason: "Spiker ayarı tanınmadı" };
 }
 
 export type LogEntry = { at: string; step: string; level: "info" | "warn" | "error"; message: string };
@@ -173,13 +173,13 @@ async function fail(id: string, step: string, message: string, workspace: Worksp
   await appendLog(id, step, "error", message);
   await prisma.bulletin.update({ where: { id }, data: { status: "failed", error: message } });
   if (notify) {
-    await sendBulletinText(workspace, `BÃ¼lten Ã¼retilemedi\n\n${message}\n\nPanelden Yeniden Ã¼ret diyebilirsin.`).catch(() => undefined);
+    await sendBulletinText(workspace, `Bülten üretilemedi\n\n${message}\n\nPanelden Yeniden üret diyebilirsin.`).catch(() => undefined);
   }
 }
 
 /**
- * Ana spiker (Kaggle) gelmedi: yedek erkek spiker hazÄ±rsa ses erkekle yeniden Ã¼retilip Wav2Lip'e gidilir
- * (status scripted), deÄŸilse mevcut sesle spikersiz montaja geÃ§ilir (avatar_ready).
+ * Ana spiker (Kaggle) gelmedi: yedek erkek spiker hazırsa ses erkekle yeniden üretilip Wav2Lip'e gidilir
+ * (status scripted), değilse mevcut sesle spikersiz montaja geçilir (avatar_ready).
  */
 async function fallbackToSecondary(bulletin: Bulletin, workspace: Workspace, reason: string): Promise<Bulletin> {
   const plan = await planAnchor(workspace, bulletin.date, { skipKaggle: true });
@@ -189,11 +189,11 @@ async function fallbackToSecondary(bulletin: Bulletin, workspace: Workspace, rea
       bulletin.id,
       "spiker",
       "warn",
-      `Ana spiker gelmedi (${reason}); yedek erkek spikere geÃ§iliyor, ses erkekle yeniden Ã¼retilecek.`,
+      `Ana spiker gelmedi (${reason}); yedek erkek spikere geçiliyor, ses erkekle yeniden üretilecek.`,
     );
     await sendBulletinText(
       workspace,
-      `BÃ¼lten: ana spiker Kaggle'dan gelmedi (${reason}). Yedek erkek spikerle devam ediliyor.`,
+      `Bülten: ana spiker Kaggle'dan gelmedi (${reason}). Yedek erkek spikerle devam ediliyor.`,
     ).catch(() => undefined);
     return prisma.bulletin.update({
       where: { id: bulletin.id },
@@ -211,11 +211,11 @@ async function fallbackToSecondary(bulletin: Bulletin, workspace: Workspace, rea
     bulletin.id,
     "spiker",
     "warn",
-    `Ana spiker gelmedi (${reason}); yedek de hazÄ±r deÄŸil (${plan.reason}). Spikersiz devam ediliyor.`,
+    `Ana spiker gelmedi (${reason}); yedek de hazır değil (${plan.reason}). Spikersiz devam ediliyor.`,
   );
   await sendBulletinText(
     workspace,
-    `BÃ¼lten: ana spiker Kaggle'dan gelmedi (${reason}); yedek spiker de hazÄ±r deÄŸil. Spikersiz (marka kartÄ±) devam ediliyor.`,
+    `Bülten: ana spiker Kaggle'dan gelmedi (${reason}); yedek spiker de hazır değil. Spikersiz (marka kartı) devam ediliyor.`,
   ).catch(() => undefined);
   return prisma.bulletin.update({
     where: { id: bulletin.id },
@@ -223,11 +223,11 @@ async function fallbackToSecondary(bulletin: Bulletin, workspace: Workspace, rea
   });
 }
 
-/** Ãœretim adÄ±mlarÄ±nÄ± mevcut durumdan devam ettirir; her adÄ±m DB'ye yazÄ±lÄ±r. */
+/** Üretim adımlarını mevcut durumdan devam ettirir; her adım DB'ye yazılır. */
 async function produce(bulletinId: string, workspace: Workspace): Promise<Bulletin> {
   let bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id: bulletinId } });
 
-  // 1) SeÃ§im + metin
+  // 1) Seçim + metin
   if (bulletin.status === "selecting") {
     const step = "secim";
     try {
@@ -238,7 +238,7 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         if (!selected.ok) {
           await appendLog(bulletin.id, step, "error", selected.reason);
           await prisma.bulletin.update({ where: { id: bulletin.id }, data: { status: "failed", error: selected.reason } });
-          await sendBulletinText(workspace, `BugÃ¼n bÃ¼lten iÃ§in yeterli haber yok (${selected.found}/${count}). BÃ¼lten Ã¼retilmedi.`).catch(
+          await sendBulletinText(workspace, `Bugün bülten için yeterli haber yok (${selected.found}/${count}). Bülten üretilmedi.`).catch(
             () => undefined,
           );
           return prisma.bulletin.findUniqueOrThrow({ where: { id: bulletin.id } });
@@ -248,14 +248,14 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
           bulletin.id,
           step,
           "info",
-          `${draftIds.length} haber seÃ§ildi${selected.fromPreviousDay ? ` (${selected.fromPreviousDay} tanesi Ã¶nceki gÃ¼nden)` : ""}.`,
+          `${draftIds.length} haber seçildi${selected.fromPreviousDay ? ` (${selected.fromPreviousDay} tanesi önceki günden)` : ""}.`,
         );
       }
       const drafts = await loadDraftsByIds(draftIds);
       const runtime = await getAiRuntime(workspace.id);
       const built = await buildBulletinScript({ workspace, drafts, runtime, date: bulletin.date });
       if (built.warning) await appendLog(bulletin.id, "metin", "warn", built.warning);
-      await appendLog(bulletin.id, "metin", "info", `Metin hazÄ±r (${built.provider === "ai" ? "yapay zeka" : "yedek"}).`);
+      await appendLog(bulletin.id, "metin", "info", `Metin hazır (${built.provider === "ai" ? "yapay zeka" : "yedek"}).`);
       bulletin = await prisma.bulletin.update({
         where: { id: bulletin.id },
         data: {
@@ -267,7 +267,7 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "SeÃ§im/metin hatasÄ±";
+      const message = error instanceof Error ? error.message : "Seçim/metin hatası";
       if (stageAttempts(bulletin, step) + 1 >= MAX_STAGE_ATTEMPTS) {
         await fail(bulletin.id, step, message, workspace, true);
       } else {
@@ -278,26 +278,26 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     }
   }
 
-  // 2) Spiker planÄ± + ses (ses cinsiyeti spikerle eÅŸleÅŸir)
+  // 2) Spiker planı + ses (ses cinsiyeti spikerle eşleşir)
   if (bulletin.status === "scripted") {
     const step = "ses";
     try {
-      // YedeÄŸe dÃ¼ÅŸÃ¼lmÃ¼ÅŸse plan zaten yazÄ±lmÄ±ÅŸtÄ±r (wav2lip); Kaggle yeniden denenmez.
+      // Yedeğe düşülmüşse plan zaten yazılmıştır (wav2lip); Kaggle yeniden denenmez.
       const forced = bulletin.avatarFallbackAt && bulletin.avatarProvider === "wav2lip";
       const plan: AnchorPlan = forced
         ? { provider: "wav2lip", gender: "male", reason: "" }
         : await planAnchor(workspace, bulletin.date, { skipKaggle: Boolean(bulletin.avatarFallbackAt) });
       if (plan.provider === "none" && (workspace.bulletinAnchorMode || "auto") !== "none") {
-        await appendLog(bulletin.id, "spiker", "warn", `Spiker kullanÄ±lmayacak: ${plan.reason}`);
+        await appendLog(bulletin.id, "spiker", "warn", `Spiker kullanılmayacak: ${plan.reason}`);
       } else if (plan.provider === "wav2lip") {
         await appendLog(
           bulletin.id,
           "spiker",
           "info",
-          `Yedek erkek spiker (Wav2Lip) planlandÄ±; ses erkek.${plan.reason ? ` (${plan.reason})` : ""}`,
+          `Yedek erkek spiker (Wav2Lip) planlandı; ses erkek.${plan.reason ? ` (${plan.reason})` : ""}`,
         );
       } else if (plan.provider === "kaggle") {
-        await appendLog(bulletin.id, "spiker", "info", "Ana kadÄ±n spiker (Kaggle) planlandÄ±; ses kadÄ±n.");
+        await appendLog(bulletin.id, "spiker", "info", "Ana kadın spiker (Kaggle) planlandı; ses kadın.");
       }
       bulletin = await prisma.bulletin.update({
         where: { id: bulletin.id },
@@ -306,10 +306,10 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
       const script = bulletinScriptOf(bulletin);
       const tts = await synthesizeBulletin({ bulletinId: bulletin.id, segments: scriptSegments(script), gender: plan.gender });
       for (const warning of tts.warnings) await appendLog(bulletin.id, step, "warn", warning);
-      await appendLog(bulletin.id, step, "info", `Ses hazÄ±r: ${tts.provider} Â· ${tts.voice} Â· ${tts.duration.toFixed(1)} sn.`);
+      await appendLog(bulletin.id, step, "info", `Ses hazır: ${tts.provider} · ${tts.voice} · ${tts.duration.toFixed(1)} sn.`);
       const target = workspace.bulletinDurationSec || 45;
       if (tts.duration > target * 1.3) {
-        await appendLog(bulletin.id, step, "warn", `Ses ${tts.duration.toFixed(0)} sn; hedef ${target} sn. Metni kÄ±saltmayÄ± dÃ¼ÅŸÃ¼n.`);
+        await appendLog(bulletin.id, step, "warn", `Ses ${tts.duration.toFixed(0)} sn; hedef ${target} sn. Metni kısaltmayı düşün.`);
       }
       bulletin = await prisma.bulletin.update({
         where: { id: bulletin.id },
@@ -323,7 +323,7 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Ses hatasÄ±";
+      const message = error instanceof Error ? error.message : "Ses hatası";
       if (stageAttempts(bulletin, step) + 1 >= MAX_STAGE_ATTEMPTS) await fail(bulletin.id, step, message, workspace, true);
       else {
         await appendLog(bulletin.id, step, "error", message);
@@ -333,20 +333,20 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     }
   }
 
-  // 3a) Ana spiker (Kaggle): iÅŸ kuyrukta bekler; video geldiyse devam, sÃ¼re dolduysa yedeÄŸe dÃ¼ÅŸ.
+  // 3a) Ana spiker (Kaggle): iş kuyrukta bekler; video geldiyse devam, süre dolduysa yedeğe düş.
   if (bulletin.status === "avatar_pending" && bulletin.avatarProvider === "kaggle") {
     if (bulletin.avatarVideoPath) {
       bulletin = await prisma.bulletin.update({ where: { id: bulletin.id }, data: { status: "avatar_ready" } });
     } else if (fallbackDue(workspace, bulletin.date)) {
-      bulletin = await fallbackToSecondary(bulletin, workspace, "sÃ¼re doldu");
+      bulletin = await fallbackToSecondary(bulletin, workspace, "süre doldu");
       if (bulletin.status === "scripted") return produce(bulletin.id, workspace);
     } else {
       return bulletin; // Kaggle bekleniyor
     }
   }
   if (bulletin.status === "avatar_pending" && bulletin.avatarProvider !== "kaggle") {
-    // Wav2Lip Ã§alÄ±ÅŸtÄ±rmasÄ± yarÄ±da kalmÄ±ÅŸ (sÃ¼reÃ§ yeniden baÅŸlamÄ±ÅŸ olabilir): spikersiz devam.
-    await appendLog(bulletin.id, "spiker", "warn", "Spiker render'Ä± yarÄ±da kalmÄ±ÅŸtÄ±; spikersiz devam ediliyor.");
+    // Wav2Lip çalıştırması yarıda kalmış (süreç yeniden başlamış olabilir): spikersiz devam.
+    await appendLog(bulletin.id, "spiker", "warn", "Spiker render'ı yarıda kalmıştı; spikersiz devam ediliyor.");
     bulletin = await prisma.bulletin.update({
       where: { id: bulletin.id },
       data: { status: "avatar_ready", avatarProvider: "none", avatarVideoPath: "" },
@@ -365,13 +365,13 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         bulletin.id,
         "spiker",
         "info",
-        `Ä°ÅŸ kuyruÄŸa alÄ±ndÄ±; Kaggle bekleniyor (yedeÄŸe geÃ§iÅŸ ${hhmm(fb)}, yayÄ±n ${hhmm(publishMin)}).`,
+        `İş kuyruğa alındı; Kaggle bekleniyor (yedeğe geçiş ${hhmm(fb)}, yayın ${hhmm(publishMin)}).`,
       );
       return bulletin;
     }
     if (bulletin.avatarProvider === "wav2lip") {
       bulletin = await prisma.bulletin.update({ where: { id: bulletin.id }, data: { status: "avatar_pending" } });
-      await appendLog(bulletin.id, "spiker", "info", "Wav2Lip dudak senkronu baÅŸladÄ± (CPU, birkaÃ§ dakika).");
+      await appendLog(bulletin.id, "spiker", "info", "Wav2Lip dudak senkronu başladı (CPU, birkaç dakika).");
       try {
         const rendered = await renderWav2lipAnchor({
           bulletinId: bulletin.id,
@@ -382,15 +382,15 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
           bulletin.id,
           "spiker",
           "info",
-          `Spiker hazÄ±r: ${rendered.duration.toFixed(1)} sn, ${rendered.elapsedSec} sn sÃ¼rdÃ¼.`,
+          `Spiker hazır: ${rendered.duration.toFixed(1)} sn, ${rendered.elapsedSec} sn sürdü.`,
         );
         bulletin = await prisma.bulletin.update({
           where: { id: bulletin.id },
           data: { status: "avatar_ready", avatarVideoPath: rendered.path },
         });
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Wav2Lip hatasÄ±";
-        await appendLog(bulletin.id, "spiker", "warn", `Spiker Ã¼retilemedi, spikersiz devam: ${message}`);
+        const message = error instanceof Error ? error.message : "Wav2Lip hatası";
+        await appendLog(bulletin.id, "spiker", "warn", `Spiker üretilemedi, spikersiz devam: ${message}`);
         bulletin = await prisma.bulletin.update({
           where: { id: bulletin.id },
           data: { status: "avatar_ready", avatarProvider: "none", avatarVideoPath: "" },
@@ -432,7 +432,7 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         bulletin.id,
         step,
         "info",
-        `Video hazÄ±r: ${composed.duration.toFixed(1)} sn Â· ${composed.withAnchor ? "spikerli" : "spikersiz"} Â· b-roll: ${composed.brollKinds.join(", ")}.`,
+        `Video hazır: ${composed.duration.toFixed(1)} sn · ${composed.withAnchor ? "spikerli" : "spikersiz"} · b-roll: ${composed.brollKinds.join(", ")}.`,
       );
       bulletin = await prisma.bulletin.update({
         where: { id: bulletin.id },
@@ -444,7 +444,7 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
         },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Montaj hatasÄ±";
+      const message = error instanceof Error ? error.message : "Montaj hatası";
       if (stageAttempts(bulletin, step) + 1 >= MAX_STAGE_ATTEMPTS) await fail(bulletin.id, step, message, workspace, true);
       else {
         await appendLog(bulletin.id, step, "error", message);
@@ -459,15 +459,15 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     const script = bulletinScriptOf(bulletin);
     const { publishAt } = bulletinSchedule(workspace, bulletin.date);
     const head = workspace.bulletinAutoPublish
-      ? `BÃ¼lten hazÄ±r, ${workspace.bulletinTime}'da otomatik yayÄ±nlanacak`
-      : `BÃ¼lten onay bekliyor Â· ${workspace.bulletinTime}'da yayÄ±n`;
+      ? `Bülten hazır, ${workspace.bulletinTime}'da otomatik yayınlanacak`
+      : `Bülten onay bekliyor · ${workspace.bulletinTime}'da yayın`;
     const sent = await sendBulletinForApproval(workspace, bulletin, script, head).catch((error) => ({
       ok: false as const,
       messageId: "",
-      error: error instanceof Error ? error.message : "Telegram hatasÄ±",
+      error: error instanceof Error ? error.message : "Telegram hatası",
     }));
     if (!sent.ok) await appendLog(bulletin.id, "telegram", "warn", sent.error);
-    else await appendLog(bulletin.id, "telegram", "info", "Onay mesajÄ± gÃ¶nderildi.");
+    else await appendLog(bulletin.id, "telegram", "info", "Onay mesajı gönderildi.");
     bulletin = await prisma.bulletin.update({
       where: { id: bulletin.id },
       data: {
@@ -484,13 +484,13 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
 async function doPublish(bulletinId: string, workspace: Workspace, reason: string): Promise<Bulletin> {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id: bulletinId } });
   if (!bulletin.finalVideoPath) {
-    await appendLog(bulletin.id, "yayin", "error", "Video yok, yayÄ±n yapÄ±lamadÄ±.");
+    await appendLog(bulletin.id, "yayin", "error", "Video yok, yayın yapılamadı.");
     return bulletin;
   }
   const script = bulletinScriptOf(bulletin);
   const identity = withIdentityDefaults(workspace);
   const caption = bulletinCaption(script, identity.brand, turkishLongDate(bulletin.date));
-  await appendLog(bulletin.id, "yayin", "info", `YayÄ±n baÅŸladÄ± (${reason}).`);
+  await appendLog(bulletin.id, "yayin", "info", `Yayın başladı (${reason}).`);
   const result = await publishBulletin(bulletin, workspace, caption);
   const anyPosted = Boolean(result.instagramPostId || result.instagramStoryId || result.facebookPostId);
   const complete = Boolean(result.instagramPostId && result.instagramStoryId && result.facebookPostId);
@@ -505,7 +505,7 @@ async function doPublish(bulletinId: string, workspace: Workspace, reason: strin
       publishedAt: anyPosted ? bulletin.publishedAt || new Date() : bulletin.publishedAt,
     },
   });
-  await appendLog(bulletin.id, "yayin", result.error ? "warn" : "info", result.error || "TÃ¼m kanallara gitti.");
+  await appendLog(bulletin.id, "yayin", result.error ? "warn" : "info", result.error || "Tüm kanallara gitti.");
   const parts = [
     `Reels: ${result.instagramPostId ? "gitti" : "gitmedi"}`,
     `Hikaye: ${result.instagramStoryId ? "gitti" : "gitmedi"}`,
@@ -515,7 +515,7 @@ async function doPublish(bulletinId: string, workspace: Workspace, reason: strin
   const text = bulletinSummaryText(
     updated,
     script,
-    complete ? "BÃ¼lten yayÄ±nlandÄ±" : anyPosted ? "BÃ¼lten kÄ±smen yayÄ±nlandÄ±" : "BÃ¼lten yayÄ±nlanamadÄ±",
+    complete ? "Bülten yayınlandı" : anyPosted ? "Bülten kısmen yayınlandı" : "Bülten yayınlanamadı",
     workspace,
   );
   await editBulletinMessage(
@@ -530,7 +530,7 @@ async function doPublish(bulletinId: string, workspace: Workspace, reason: strin
   return prisma.bulletin.findUniqueOrThrow({ where: { id: bulletin.id } });
 }
 
-/** Her 5 dakikada bir cron'dan Ã§aÄŸrÄ±lÄ±r. */
+/** Her 5 dakikada bir cron'dan çağrılır. */
 export async function runBulletinTick(
   workspace: Workspace,
   now = new Date(),
@@ -553,7 +553,7 @@ export async function runBulletinTick(
       bulletin = await prisma.bulletin.create({
         data: { workspaceId: workspace.id, date, status: "selecting", scheduledFor: publishAt },
       });
-      await appendLog(bulletin.id, "baslangic", "info", opts?.force ? "Elle baÅŸlatÄ±ldÄ±." : `HazÄ±rlÄ±k saati (${workspace.bulletinTime} - ${workspace.bulletinPrepareMinutes} dk).`);
+      await appendLog(bulletin.id, "baslangic", "info", opts?.force ? "Elle başlatıldı." : `Hazırlık saati (${workspace.bulletinTime} - ${workspace.bulletinPrepareMinutes} dk).`);
     }
 
     if (PRODUCING_STATUSES.includes(bulletin.status)) {
@@ -563,19 +563,19 @@ export async function runBulletinTick(
 
     const timeToPublish = opts?.force || minutes >= publishMin;
     if (bulletin.status === "approved" && timeToPublish) {
-      const result = await doPublish(bulletin.id, workspace, "onaylÄ±, saat geldi");
+      const result = await doPublish(bulletin.id, workspace, "onaylı, saat geldi");
       return { workspaceId: workspace.id, date, status: result.status, action: "yayin", error: result.error || undefined };
     }
 
     if (bulletin.status === "awaiting_approval" && minutes >= publishMin) {
       if (workspace.bulletinAutoPublish) {
-        const result = await doPublish(bulletin.id, workspace, "otomatik yayÄ±n");
+        const result = await doPublish(bulletin.id, workspace, "otomatik yayın");
         return { workspaceId: workspace.id, date, status: result.status, action: "oto-yayin", error: result.error || undefined };
       }
       if (!bulletin.reminderSentAt) {
         await sendBulletinText(
           workspace,
-          `BÃ¼lten yayÄ±n saati geldi (${workspace.bulletinTime}) ama onay yok. Telegram'daki bÃ¼lten mesajÄ±ndan YayÄ±nla'ya bas veya panelden onayla.`,
+          `Bülten yayın saati geldi (${workspace.bulletinTime}) ama onay yok. Telegram'daki bülten mesajından Yayınla'ya bas veya panelden onayla.`,
         ).catch(() => undefined);
         await prisma.bulletin.update({ where: { id: bulletin.id }, data: { reminderSentAt: new Date() } });
         return { workspaceId: workspace.id, date, status: bulletin.status, action: "hatirlatma" };
@@ -600,7 +600,7 @@ export async function runAllBulletinTicks(now = new Date(), opts?: { force?: boo
         date: istanbulDate(now),
         status: "",
         action: "hata",
-        error: error instanceof Error ? error.message : "BÃ¼lten adÄ±mÄ± baÅŸarÄ±sÄ±z",
+        error: error instanceof Error ? error.message : "Bülten adımı başarısız",
       });
     }
   }
@@ -610,14 +610,14 @@ export async function runAllBulletinTicks(now = new Date(), opts?: { force?: boo
 export type RunMode = { background?: boolean };
 
 /**
- * Ãœretimi iÅŸ akÄ±ÅŸÄ± kilidi altÄ±nda baÅŸlatÄ±r. background=true ise beklemez, mevcut kaydÄ± dÃ¶ner
- * (panel 8 sn'de bir yeniler); hata gÃ¼nlÃ¼ÄŸe yazÄ±lÄ±r.
+ * Üretimi iş akışı kilidi altında başlatır. background=true ise beklemez, mevcut kaydı döner
+ * (panel 8 sn'de bir yeniler); hata günlüğe yazılır.
  */
 async function startProduction(id: string, workspace: Workspace, mode?: RunMode): Promise<Bulletin> {
   const job = withLock(workspace.id, () => produce(id, workspace));
   if (!mode?.background) return job;
   job.catch(async (error) => {
-    const message = error instanceof Error ? error.message : "Ãœretim baÅŸarÄ±sÄ±z";
+    const message = error instanceof Error ? error.message : "Üretim başarısız";
     await appendLog(id, "uretim", "error", message).catch(() => undefined);
     await prisma.bulletin.update({ where: { id }, data: { status: "failed", error: message } }).catch(() => undefined);
   });
@@ -626,30 +626,30 @@ async function startProduction(id: string, workspace: Workspace, mode?: RunMode)
 
 function ensureNotBusy(workspaceId: string) {
   if (isWorkspaceBusy(workspaceId)) {
-    throw new Error("Bu iÅŸ akÄ±ÅŸÄ±nda bÃ¼lten Ã¼retimi sÃ¼rÃ¼yor; bitmesini bekle.");
+    throw new Error("Bu iş akışında bülten üretimi sürüyor; bitmesini bekle.");
   }
 }
 
-/** DÄ±ÅŸ kaynaktan (Kaggle yÃ¼klemesi) sonra Ã¼retimi kaldÄ±ÄŸÄ± yerden arka planda sÃ¼rdÃ¼r. */
+/** Dış kaynaktan (Kaggle yüklemesi) sonra üretimi kaldığı yerden arka planda sürdür. */
 export async function resumeProduction(id: string) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: bulletin.workspaceId } });
   return startProduction(id, workspace, { background: true });
 }
 
-/** Panelden "YedeÄŸe geÃ§": Kaggle beklemeyi bÄ±rak, yedek spikere / spikersize geÃ§ ve Ã¼retime devam et. */
+/** Panelden "Yedeğe geç": Kaggle beklemeyi bırak, yedek spikere / spikersize geç ve üretime devam et. */
 export async function fallbackNow(id: string, mode?: RunMode) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: bulletin.workspaceId } });
   if (!(bulletin.status === "avatar_pending" && bulletin.avatarProvider === "kaggle")) {
-    throw new Error("BÃ¼lten ÅŸu an ana spikeri beklemiyor.");
+    throw new Error("Bülten şu an ana spikeri beklemiyor.");
   }
   ensureNotBusy(workspace.id);
-  await fallbackToSecondary(bulletin, workspace, "elle yedeÄŸe geÃ§ildi");
+  await fallbackToSecondary(bulletin, workspace, "elle yedeğe geçildi");
   return startProduction(id, workspace, mode);
 }
 
-/** Panelden "Åimdi Ã¼ret": bugÃ¼nÃ¼n bÃ¼lteni yoksa oluÅŸturur, varsa sÄ±fÄ±rlayÄ±p yeniden Ã¼retir. */
+/** Panelden "Şimdi üret": bugünün bülteni yoksa oluşturur, varsa sıfırlayıp yeniden üretir. */
 export async function generateNow(workspaceId: string, date = istanbulDate(), mode?: RunMode) {
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } });
   const existing = await prisma.bulletin.findUnique({ where: { workspaceId_date: { workspaceId, date } } });
@@ -659,7 +659,7 @@ export async function generateNow(workspaceId: string, date = istanbulDate(), mo
   const created = await prisma.bulletin.create({
     data: { workspaceId, date, status: "selecting", scheduledFor: publishAt },
   });
-  await appendLog(created.id, "baslangic", "info", "Elle baÅŸlatÄ±ldÄ±.");
+  await appendLog(created.id, "baslangic", "info", "Elle başlatıldı.");
   return startProduction(created.id, workspace, mode);
 }
 
@@ -670,7 +670,7 @@ export async function regenerateBulletin(
 ) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: bulletin.workspaceId } });
-  if (bulletin.status === "published") throw new Error("YayÄ±nlanmÄ±ÅŸ bÃ¼lten yeniden Ã¼retilemez");
+  if (bulletin.status === "published") throw new Error("Yayınlanmış bülten yeniden üretilemez");
   ensureNotBusy(workspace.id);
   const keepScript = Boolean(opts?.keepScript && bulletin.script && bulletin.script !== "{}");
   await prisma.bulletin.update({
@@ -697,10 +697,10 @@ export async function regenerateBulletin(
     id,
     "baslangic",
     "info",
-    keepScript ? "Ses ve video yeniden Ã¼retiliyor." : opts?.keepDrafts ? "Metin, ses ve video yeniden Ã¼retiliyor." : "Haberler yeniden seÃ§iliyor.",
+    keepScript ? "Ses ve video yeniden üretiliyor." : opts?.keepDrafts ? "Metin, ses ve video yeniden üretiliyor." : "Haberler yeniden seçiliyor.",
   );
   if (bulletin.telegramMessageId) {
-    await editBulletinMessage(workspace, bulletin.telegramMessageId, "Yeniden Ã¼retiliyorâ€¦").catch(() => undefined);
+    await editBulletinMessage(workspace, bulletin.telegramMessageId, "Yeniden üretiliyor…").catch(() => undefined);
   }
   return startProduction(id, workspace, mode);
 }
@@ -708,7 +708,7 @@ export async function regenerateBulletin(
 export async function updateBulletinScript(id: string, items: Partial<BulletinScriptItem>[], mode?: RunMode) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: bulletin.workspaceId } });
-  if (bulletin.status === "published") throw new Error("YayÄ±nlanmÄ±ÅŸ bÃ¼lten dÃ¼zenlenemez");
+  if (bulletin.status === "published") throw new Error("Yayınlanmış bülten düzenlenemez");
   ensureNotBusy(workspace.id);
   const drafts = await loadDraftsByIds(parseIds(bulletin.draftIds));
   const current = bulletinScriptOf(bulletin);
@@ -722,23 +722,23 @@ export async function updateBulletinScript(id: string, items: Partial<BulletinSc
     where: { id },
     data: { script: JSON.stringify(script), scriptText: scriptToText(script) },
   });
-  await appendLog(id, "metin", "info", "Metin panelden dÃ¼zenlendi.");
+  await appendLog(id, "metin", "info", "Metin panelden düzenlendi.");
   return regenerateBulletin(id, { keepScript: true }, mode);
 }
 
 export async function replaceBulletinDraft(id: string, fromDraftId: string, toDraftId: string, mode?: RunMode) {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
-  if (bulletin.status === "published") throw new Error("YayÄ±nlanmÄ±ÅŸ bÃ¼lten dÃ¼zenlenemez");
+  if (bulletin.status === "published") throw new Error("Yayınlanmış bülten düzenlenemez");
   ensureNotBusy(bulletin.workspaceId);
   const ids = parseIds(bulletin.draftIds);
   const index = ids.indexOf(fromDraftId);
-  if (index < 0) throw new Error("DeÄŸiÅŸtirilecek haber bÃ¼ltende yok");
-  if (ids.includes(toDraftId)) throw new Error("Bu haber zaten bÃ¼ltende");
+  if (index < 0) throw new Error("Değiştirilecek haber bültende yok");
+  if (ids.includes(toDraftId)) throw new Error("Bu haber zaten bültende");
   const [target] = await loadDraftsByIds([toDraftId]);
-  if (!target) throw new Error("Yeni haber bulunamadÄ±");
+  if (!target) throw new Error("Yeni haber bulunamadı");
   ids[index] = toDraftId;
   await prisma.bulletin.update({ where: { id }, data: { draftIds: JSON.stringify(ids) } });
-  await appendLog(id, "secim", "info", `Haber deÄŸiÅŸtirildi: ${target.title.slice(0, 80)}`);
+  await appendLog(id, "secim", "info", `Haber değiştirildi: ${target.title.slice(0, 80)}`);
   return regenerateBulletin(id, { keepDrafts: true }, mode);
 }
 
@@ -761,21 +761,21 @@ export async function approveBulletin(id: string, opts?: { publishNow?: boolean 
   return withLock(workspace.id, async () => {
     const live = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
     if (!["awaiting_approval", "approved", "published"].includes(live.status)) {
-      throw new Error("BÃ¼lten henÃ¼z hazÄ±r deÄŸil");
+      throw new Error("Bülten henüz hazır değil");
     }
-    if (!live.finalVideoPath) throw new Error("BÃ¼lten videosu yok");
+    if (!live.finalVideoPath) throw new Error("Bülten videosu yok");
     const { publishMin } = bulletinSchedule(workspace, live.date);
     const timePassed = nowMinutes() >= publishMin || istanbulDate() > live.date;
     if (opts?.publishNow || timePassed) {
-      return doPublish(id, workspace, opts?.publishNow ? "elle yayÄ±n" : "onay, saat geÃ§miÅŸ");
+      return doPublish(id, workspace, opts?.publishNow ? "elle yayın" : "onay, saat geçmiş");
     }
     const updated = await prisma.bulletin.update({ where: { id }, data: { status: "approved", error: "" } });
-    await appendLog(id, "onay", "info", `OnaylandÄ±; ${workspace.bulletinTime}'da yayÄ±nlanacak.`);
+    await appendLog(id, "onay", "info", `Onaylandı; ${workspace.bulletinTime}'da yayınlanacak.`);
     const script = bulletinScriptOf(updated);
     await editBulletinMessage(
       workspace,
       updated.telegramMessageId,
-      bulletinSummaryText(updated, script, `OnaylandÄ± Â· ${workspace.bulletinTime}'da yayÄ±nlanacak`, workspace),
+      bulletinSummaryText(updated, script, `Onaylandı · ${workspace.bulletinTime}'da yayınlanacak`, workspace),
       emptyKeyboard(),
     ).catch(() => undefined);
     return prisma.bulletin.findUniqueOrThrow({ where: { id } });
@@ -785,7 +785,7 @@ export async function approveBulletin(id: string, opts?: { publishNow?: boolean 
 export async function rejectBulletin(id: string, reason = "Reddedildi") {
   const bulletin = await prisma.bulletin.findUniqueOrThrow({ where: { id } });
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: bulletin.workspaceId } });
-  if (bulletin.status === "published") throw new Error("YayÄ±nlanmÄ±ÅŸ bÃ¼lten reddedilemez");
+  if (bulletin.status === "published") throw new Error("Yayınlanmış bülten reddedilemez");
   const updated = await prisma.bulletin.update({ where: { id }, data: { status: "rejected", error: reason } });
   await appendLog(id, "onay", "info", reason);
   await editBulletinMessage(
@@ -797,7 +797,7 @@ export async function rejectBulletin(id: string, reason = "Reddedildi") {
   return prisma.bulletin.findUniqueOrThrow({ where: { id } });
 }
 
-/** Telegram inline buton iÅŸleyicisi (bo / bn / br). lib/telegram.ts dinamik import ile Ã§aÄŸÄ±rÄ±r. */
+/** Telegram inline buton işleyicisi (bo / bn / br). lib/telegram.ts dinamik import ile çağırır. */
 export async function handleBulletinTelegramAction(
   workspace: Workspace,
   action: string,
@@ -807,12 +807,12 @@ export async function handleBulletinTelegramAction(
   const token = workspace.telegramBotToken;
   const bulletin = await prisma.bulletin.findUnique({ where: { id: bulletinId } });
   if (!bulletin || bulletin.workspaceId !== workspace.id) {
-    await answerCallback(token, query.id, "BÃ¼lten bulunamadÄ±", true);
+    await answerCallback(token, query.id, "Bülten bulunamadı", true);
     return;
   }
   if (action === "bn") {
     if (bulletin.status === "published") {
-      await answerCallback(token, query.id, "BÃ¼lten zaten yayÄ±nlandÄ±", true);
+      await answerCallback(token, query.id, "Bülten zaten yayınlandı", true);
       return;
     }
     await answerCallback(token, query.id, "Reddedildi");
@@ -821,43 +821,43 @@ export async function handleBulletinTelegramAction(
   }
   if (action === "br") {
     if (bulletin.status === "published") {
-      await answerCallback(token, query.id, "YayÄ±nlanmÄ±ÅŸ bÃ¼lten yeniden Ã¼retilemez", true);
+      await answerCallback(token, query.id, "Yayınlanmış bülten yeniden üretilemez", true);
       return;
     }
-    await answerCallback(token, query.id, "Yeniden Ã¼retiliyorâ€¦");
+    await answerCallback(token, query.id, "Yeniden üretiliyor…");
     try {
       await regenerateBulletin(bulletin.id, { keepDrafts: true });
     } catch (error) {
-      await sendBulletinText(workspace, `Yeniden Ã¼retim baÅŸarÄ±sÄ±z: ${error instanceof Error ? error.message : "hata"}`).catch(() => undefined);
+      await sendBulletinText(workspace, `Yeniden üretim başarısız: ${error instanceof Error ? error.message : "hata"}`).catch(() => undefined);
     }
     return;
   }
   if (action === "bo") {
     if (!["awaiting_approval", "approved", "published"].includes(bulletin.status) || !bulletin.finalVideoPath) {
-      await answerCallback(token, query.id, "BÃ¼lten henÃ¼z hazÄ±r deÄŸil", true);
+      await answerCallback(token, query.id, "Bülten henüz hazır değil", true);
       return;
     }
     const { publishMin } = bulletinSchedule(workspace, bulletin.date);
     const now = nowMinutes() >= publishMin || istanbulDate() > bulletin.date;
-    await answerCallback(token, query.id, now ? "YayÄ±nlanÄ±yorâ€¦" : `OnaylandÄ±, ${workspace.bulletinTime}'da gider`);
+    await answerCallback(token, query.id, now ? "Yayınlanıyor…" : `Onaylandı, ${workspace.bulletinTime}'da gider`);
     try {
       await approveBulletin(bulletin.id, { publishNow: bulletin.status === "published" });
     } catch (error) {
-      await sendBulletinText(workspace, `YayÄ±n baÅŸarÄ±sÄ±z: ${error instanceof Error ? error.message : "hata"}`).catch(() => undefined);
+      await sendBulletinText(workspace, `Yayın başarısız: ${error instanceof Error ? error.message : "hata"}`).catch(() => undefined);
     }
   }
 }
 
-/** /bulten komutu: bugÃ¼nÃ¼n bÃ¼ltenini yeniden gÃ¶nderir. */
+/** /bulten komutu: bugünün bültenini yeniden gönderir. */
 export async function resendTodayBulletin(workspace: Workspace) {
   const date = istanbulDate();
   const bulletin = await prisma.bulletin.findUnique({ where: { workspaceId_date: { workspaceId: workspace.id, date } } });
   if (!bulletin) {
-    await sendBulletinText(workspace, "BugÃ¼n iÃ§in bÃ¼lten yok. HazÄ±rlÄ±k saatinde otomatik baÅŸlar; panelden Åimdi Ã¼ret de diyebilirsin.");
+    await sendBulletinText(workspace, "Bugün için bülten yok. Hazırlık saatinde otomatik başlar; panelden Şimdi üret de diyebilirsin.");
     return;
   }
   if (!bulletin.finalVideoPath) {
-    await sendBulletinText(workspace, `BÃ¼lten durumu: ${bulletin.status}${bulletin.error ? `\n${bulletin.error}` : ""}`);
+    await sendBulletinText(workspace, `Bülten durumu: ${bulletin.status}${bulletin.error ? `\n${bulletin.error}` : ""}`);
     return;
   }
   const sent = await sendBulletinForApproval(workspace, bulletin, bulletinScriptOf(bulletin), `Durum: ${bulletin.status}`);

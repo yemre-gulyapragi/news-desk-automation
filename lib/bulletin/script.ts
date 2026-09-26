@@ -27,9 +27,19 @@ export type ScriptSegment = {
 };
 
 const MAX_WORDS_PER_ITEM = 18;
+const MIN_WORDS_PER_ITEM = 9;
+/** Edge TTS (+%10) ile bölüm araları dahil ölçülen ortalama okuma hızı. */
+const WORDS_PER_SECOND = 1.7;
 
 export function wordCount(text: string) {
   return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+/** Hedef süreye sığmak için haber başına kelime sınırı (giriş/kapanış düşülmüş). */
+export function itemWordBudget(workspace: Workspace, date: string, count: number) {
+  const fixed = wordCount(bulletinIntro(workspace, date)) + wordCount(bulletinOutro(workspace));
+  const total = (workspace.bulletinDurationSec || 45) * WORDS_PER_SECOND - fixed;
+  return Math.max(MIN_WORDS_PER_ITEM, Math.min(MAX_WORDS_PER_ITEM, Math.floor(total / Math.max(1, count))));
 }
 
 function brandName(workspace: Workspace) {
@@ -71,21 +81,25 @@ function ensureSentence(text: string) {
   return /[.!?…]$/.test(clean) ? clean : `${clean}.`;
 }
 
-export function fallbackItem(draft: BulletinDraft): BulletinScriptItem {
-  const line1 = ensureSentence(trimDangling(clampWords(trimDangling(draft.title), 9).replace(/\.$/, "")));
-  const remaining = Math.max(6, MAX_WORDS_PER_ITEM - wordCount(line1));
+export function fallbackItem(draft: BulletinDraft, budget = MAX_WORDS_PER_ITEM): BulletinScriptItem {
+  const line1 = ensureSentence(trimDangling(clampWords(trimDangling(draft.title), Math.ceil(budget / 2)).replace(/\.$/, "")));
+  const remaining = Math.max(4, budget - wordCount(line1));
   const detail = firstSentence(draft.summary || draft.body || "");
   const line2 = ensureSentence(clampWords(detail, remaining));
   return { draftId: draft.id, headline: shortHeadline(draft.title), line1, line2 };
 }
 
-export function normalizeItem(draft: BulletinDraft, item: Partial<BulletinScriptItem> | undefined): BulletinScriptItem {
-  const fallback = fallbackItem(draft);
+export function normalizeItem(
+  draft: BulletinDraft,
+  item: Partial<BulletinScriptItem> | undefined,
+  budget = MAX_WORDS_PER_ITEM,
+): BulletinScriptItem {
+  const fallback = fallbackItem(draft, budget);
   let line1 = ensureSentence(String(item?.line1 || "")) || fallback.line1;
   let line2 = ensureSentence(String(item?.line2 || "")) || fallback.line2;
-  if (wordCount(line1) + wordCount(line2) > MAX_WORDS_PER_ITEM + 4) {
-    line1 = ensureSentence(clampWords(line1, 10));
-    line2 = ensureSentence(clampWords(line2, Math.max(5, MAX_WORDS_PER_ITEM + 2 - wordCount(line1))));
+  if (wordCount(line1) + wordCount(line2) > budget + 3) {
+    line1 = ensureSentence(clampWords(line1, Math.ceil(budget * 0.55)));
+    line2 = ensureSentence(clampWords(line2, Math.max(4, budget + 1 - wordCount(line1))));
   }
   const headline = trimDangling(String(item?.headline || "")) || fallback.headline;
   return { draftId: draft.id, headline: trimDangling(clampWords(headline, 9).replace(/\.$/, "")), line1, line2 };
@@ -129,13 +143,14 @@ export function parseScript(raw: string): BulletinScript | null {
   }
 }
 
-function systemPrompt(workspace: Workspace, durationSec: number) {
+function systemPrompt(workspace: Workspace, durationSec: number, budget: number) {
   const brand = brandName(workspace);
-  return `Sen ${brand} akşam video bülteninin metin yazarısın. Bülten ${durationSec} saniyelik dikey videodur; her haber yaklaşık 7 saniye seslendirilir.
+  const perItem = Math.round(budget / WORDS_PER_SECOND);
+  return `Sen ${brand} akşam video bülteninin metin yazarısın. Bülten ${durationSec} saniyelik dikey videodur; her haber yaklaşık ${perItem} saniye seslendirilir.
 
 Kesin kurallar:
-1. Her haber için tam iki kısa cümle yaz: line1 manşet cümlesi, line2 tek çarpıcı detay (rakam, isim, yer). İkisi toplam 14-18 kelime.
-2. Konuşma dili, sade, net; spiker sesli okur. Kısaltma, parantez, tırnak, emoji, link yok.
+1. Her haber için tam iki kısa cümle yaz: line1 manşet cümlesi, line2 tek çarpıcı detay (rakam, isim, yer). İkisi toplam ${Math.max(6, budget - 3)}-${budget} kelime; bu sınırı asla aşma.
+2. Konuşma dili, sade, net; spiker sesli okur. Kısaltma, parantez, tırnak, emoji, link yok. Özel isme gelen eki kesme işaretiyle yaz (Viranşehir'de).
 3. Sayıları rakamla yaz (35 milyon, 12 kişi). Yabancı kelime yerine Türkçesini kullan.
 4. headline: ekranda görünecek manşet, en fazla 8 kelime, nokta yok.
 5. Uydurma, yorum, abartı yok; yalnızca verilen haberdeki bilgi.
@@ -163,7 +178,8 @@ export async function buildBulletinScript(input: {
 }): Promise<{ script: BulletinScript; provider: "ai" | "fallback"; warning: string }> {
   const intro = bulletinIntro(input.workspace, input.date);
   const outro = bulletinOutro(input.workspace);
-  const fallback: BulletinScript = { intro, items: input.drafts.map(fallbackItem), outro };
+  const budget = itemWordBudget(input.workspace, input.date, input.drafts.length);
+  const fallback: BulletinScript = { intro, items: input.drafts.map((draft) => fallbackItem(draft, budget)), outro };
 
   if (!input.runtime.openaiApiKey.trim()) {
     return { script: fallback, provider: "fallback", warning: "Yapay zeka anahtarı yok; metin başlık ve spottan üretildi." };
@@ -175,7 +191,7 @@ export async function buildBulletinScript(input: {
   });
   const model = input.runtime.openaiModel || "gpt-4o-mini";
   const messages = [
-    { role: "system" as const, content: systemPrompt(input.workspace, input.workspace.bulletinDurationSec || 45) },
+    { role: "system" as const, content: systemPrompt(input.workspace, input.workspace.bulletinDurationSec || 45, budget) },
     { role: "user" as const, content: userPrompt(input.drafts) },
   ];
 
@@ -223,7 +239,7 @@ export async function buildBulletinScript(input: {
   }
   const items = input.drafts.map((draft, index) => {
     const match = parsed.items.find((item) => item.draftId === draft.id) || parsed.items[index];
-    return normalizeItem(draft, match);
+    return normalizeItem(draft, match, budget);
   });
   return { script: { intro, items, outro }, provider: "ai", warning: "" };
 }

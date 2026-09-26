@@ -36,6 +36,7 @@ function tokens(text: string) {
   return new Set(
     text
       .toLocaleLowerCase("tr-TR")
+      .replace(/['’][a-zçğıöşü]+/gi, "")
       .replace(/[^a-zçğıöşü0-9\s]/gi, " ")
       .split(/\s+/)
       .filter((word) => word.length > 2 && !STOPWORDS.has(word)),
@@ -47,6 +48,19 @@ function jaccard(a: Set<string>, b: Set<string>) {
   let common = 0;
   for (const word of a) if (b.has(word)) common += 1;
   return common / (a.size + b.size - common);
+}
+
+/** Aynı olay ya da aynı kişinin iki ayrı açıklaması: çok benzer veya en az 3 ortak kelime. */
+function similarTitles(a: Set<string>, b: Set<string>) {
+  const score = jaccard(a, b);
+  if (score >= 0.5) return true;
+  let common = 0;
+  for (const word of a) if (b.has(word)) common += 1;
+  return common >= 3 && score >= 0.25;
+}
+
+function personKey(draft: { personName: string }) {
+  return draft.personName.trim().toLocaleLowerCase("tr-TR");
 }
 
 export function topicKey(draft: { topicHint: string; title: string }) {
@@ -125,17 +139,21 @@ export function pickDistinct(candidates: BulletinDraft[], count: number, exclude
   const usedTopics = new Set(exclude.map(topicKey));
   const usedTitles = exclude.map((item) => tokens(item.title));
   const usedIds = new Set(exclude.map((item) => item.id));
+  const usedPeople = new Set(exclude.map(personKey).filter(Boolean));
   for (const draft of sorted) {
     if (picked.length >= count) break;
     if (usedIds.has(draft.id)) continue;
     const key = topicKey(draft);
     if (usedTopics.has(key)) continue;
+    const person = personKey(draft);
+    if (person && usedPeople.has(person)) continue;
     const titleTokens = tokens(draft.title);
-    if (usedTitles.some((used) => jaccard(used, titleTokens) >= 0.5)) continue;
+    if (usedTitles.some((used) => similarTitles(used, titleTokens))) continue;
     picked.push(draft);
     usedTopics.add(key);
     usedTitles.push(titleTokens);
     usedIds.add(draft.id);
+    if (person) usedPeople.add(person);
   }
   return picked;
 }
