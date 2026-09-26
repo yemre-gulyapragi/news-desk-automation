@@ -29,7 +29,7 @@ export type ScriptSegment = {
 const MAX_WORDS_PER_ITEM = 18;
 const MIN_WORDS_PER_ITEM = 9;
 /** Edge TTS (+%10) ile bölüm araları dahil ölçülen ortalama okuma hızı. */
-const WORDS_PER_SECOND = 1.7;
+const WORDS_PER_SECOND = 1.55;
 
 export function wordCount(text: string) {
   return text.trim().split(/\s+/).filter(Boolean).length;
