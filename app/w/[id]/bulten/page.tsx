@@ -35,8 +35,7 @@ type Settings = {
   bulletinDurationSec: number;
   bulletinAnchorMode: string;
   anchorEngine: string;
-  anchorPrimaryName: string;
-  anchorSecondaryName: string;
+  anchorOfDay: Role;
   hasTelegram: boolean;
 };
 
@@ -47,7 +46,7 @@ type AnchorSetup = {
   mode: string;
   engine: "kaggle" | "did";
   readiness: { engine: string; ok: boolean; missing: string[] };
-  roles: Record<Role, { exists: boolean; url: string; width: number; height: number; label: string; name: string }>;
+  roles: Record<Role, { exists: boolean; url: string; width: number; height: number; label: string }>;
 };
 
 const ENGINE_TEXT: Record<string, string> = { kaggle: "Kaggle (SadTalker, ücretsiz)", did: "D-ID (ücretli)" };
@@ -123,9 +122,8 @@ function voiceText(provider: string, voice: string) {
     .join(" + ")}`;
 }
 
-/** Haberler sırayla: 1, 3, 5 kadın; 2, 4 erkek spiker (lib/bulletin/script.ts itemRole). */
-function roleOfItem(index: number): Role {
-  return index % 2 === 0 ? "female" : "male";
+function roleText(role: Role) {
+  return role === "female" ? "Kadın" : "Erkek";
 }
 
 export default function BulletinPage() {
@@ -358,7 +356,7 @@ export default function BulletinPage() {
                       }`}
                       title={item.error || undefined}
                     >
-                      {item.role === "female" ? "Kadın" : "Erkek"} spiker{item.name ? ` (${item.name})` : ""}: {JOB_TEXT[item.status] || item.status}
+                      {roleText(item.role)} spiker: {JOB_TEXT[item.status] || item.status}
                     </span>
                   ))}
               </div>
@@ -470,11 +468,8 @@ export default function BulletinPage() {
             <section className="space-y-4">
               <div className="card p-5">
                 <h4 className="mb-3 text-sm uppercase tracking-wide text-muted">Metin</h4>
-                <p className="rounded-xl bg-[#0e1218] px-3 py-2 text-sm text-muted">
-                  Kadın: {bulletin.script.intro || "—"}
-                  <br />
-                  Erkek: {bulletin.script.introMale || "—"}
-                </p>
+                <p className="mb-3 text-xs text-accent">Bu bülteni {roleText(bulletin.script.anchor).toLocaleLowerCase("tr-TR")} spiker okur.</p>
+                <p className="rounded-xl bg-[#0e1218] px-3 py-2 text-sm text-muted">{bulletin.script.intro || "—"}</p>
                 <div className="mt-3 space-y-4">
                   {bulletin.drafts.map((draft, index) => {
                     const item = items.find((entry) => entry.draftId === draft.id) || {
@@ -501,8 +496,7 @@ export default function BulletinPage() {
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
                             <p className="text-xs text-accent">
-                              {index + 1}. haber · {roleOfItem(index) === "female" ? "kadın" : "erkek"} spiker · kalite {draft.qualityScore} ·{" "}
-                              {draft.sourceName}
+                              {index + 1}. haber · kalite {draft.qualityScore} · {draft.sourceName}
                               {draft.hasVideo ? " · kaynak videosu var" : ""}
                             </p>
                             <p className="mt-1 text-sm font-medium">{draft.title}</p>
@@ -555,11 +549,7 @@ export default function BulletinPage() {
                     );
                   })}
                 </div>
-                <p className="mt-3 rounded-xl bg-[#0e1218] px-3 py-2 text-sm text-muted">
-                  Kadın: {bulletin.script.outro || "—"}
-                  <br />
-                  Erkek: {bulletin.script.outroMale || "—"}
-                </p>
+                <p className="mt-3 rounded-xl bg-[#0e1218] px-3 py-2 text-sm text-muted">{bulletin.script.outro || "—"}</p>
                 {canEdit && !producing ? (
                   <div className="mt-4 flex flex-wrap items-center gap-3">
                     <button
@@ -584,8 +574,9 @@ export default function BulletinPage() {
           <div>
             <h4 className="text-sm uppercase tracking-wide text-muted">Spikerler</h4>
             <p className="mt-1 text-sm text-muted">
-              Kadın ve erkek spiker haberleri sırayla sunar: 1. cümleyi kamerada okur, 2. cümlede haberin kendi videosu/fotoğrafı tam ekran
-              gelir. Her gün aynı iki fotoğraf konuşturulur. Motor:{" "}
+              Bülteni bir gün kadın, ertesi gün erkek spiker okur; ekranda spiker adı ve yapay zeka ibaresi yoktur (yalnızca paylaşım
+              metninde). Spiker her haberin 1. cümlesini kamerada okur, 2. cümlede haberin kendi videosu/fotoğrafı tam ekran gelir.
+              {settings ? ` Bugün: ${roleText(settings.anchorOfDay).toLocaleLowerCase("tr-TR")} spiker.` : ""} Motor:{" "}
               {anchor ? ENGINE_TEXT[anchor.engine] : "—"} (Ayarlar → Akşam bülteni).
               {anchor?.mode === "none" ? " Spiker ayarı kapalı: bülten görüntü + dış sesle çıkar." : ""}
             </p>
@@ -614,8 +605,8 @@ export default function BulletinPage() {
               <div key={role} className="rounded-xl bg-[#0e1218] p-4">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-sm font-medium">
-                    {role === "female" ? "Kadın spiker" : "Erkek spiker"}
-                    {info?.name ? <span className="ml-2 text-muted">· {info.name}</span> : null}
+                    {roleText(role)} spiker
+                    {settings?.anchorOfDay === role ? <span className="ml-2 text-accent">· bugün</span> : null}
                   </p>
                   <span className={`text-xs ${info?.exists ? "text-ok" : "text-hold"}`}>{info?.exists ? "Fotoğraf var" : "Fotoğraf yok"}</span>
                 </div>

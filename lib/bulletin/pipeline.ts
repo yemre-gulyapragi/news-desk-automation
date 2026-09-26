@@ -3,7 +3,6 @@ import { prisma } from "@/lib/db";
 import { anchorImageInfo } from "@/lib/bulletin/anchor";
 import {
   ENGINE_LABELS,
-  anchorNameOf,
   engineReadiness,
   parseAnchorVideos,
   pendingRoles,
@@ -17,9 +16,8 @@ import { composeBulletinVideo } from "@/lib/bulletin/compose";
 import { bulletinCaption, bulletinScriptOf, publishBulletin } from "@/lib/bulletin/publish";
 import {
   ANCHOR_ROLES,
-  BULLETIN_INTRO_MALE,
-  BULLETIN_OUTRO_MALE,
   buildBulletinScript,
+  bulletinAnchorRole,
   bulletinIntro,
   bulletinOutro,
   normalizeItem,
@@ -69,8 +67,8 @@ export function fallbackDue(workspace: Workspace, date: string, now = new Date()
 }
 
 /**
- * Hangi spikerler konuşturulacak: ayar, motorun hazır olması, referans görsel ve kamera sesi olan roller.
- * Görseli olmayan spikerin kamera parçalarında haber görüntüsü gösterilir.
+ * Günün spikeri konuşturulacak mı: ayar, motorun hazır olması, kamera sesi ve o spikerin referans görseli.
+ * Görsel yoksa kamera parçalarında haber görüntüsü gösterilir.
  */
 export async function planAnchors(workspace: Workspace, bulletin: Bulletin): Promise<AnchorPlan> {
   if (workspace.bulletinAnchorMode === "none") return { engine: "none", roles: [], reason: "Spiker ayarı: yok" };
@@ -83,9 +81,10 @@ export async function planAnchors(workspace: Workspace, bulletin: Bulletin): Pro
   const roles: AnchorRole[] = [];
   const missing: string[] = [];
   for (const role of ANCHOR_ROLES) {
+    if (!audio[role]) continue;
     const image = await anchorImageInfo(workspace.id, role);
-    if (!image.exists) missing.push(`${role === "female" ? "kadın" : "erkek"} spiker görseli yüklenmemiş`);
-    else if (audio[role]) roles.push(role);
+    if (!image.exists) missing.push(`bugünün spikeri (${role === "female" ? "kadın" : "erkek"}) görseli yüklenmemiş`);
+    else roles.push(role);
   }
   return { engine: roles.length ? readiness.engine : "none", roles, reason: missing.join("; ") };
 }
@@ -148,13 +147,7 @@ export function bulletinSchedule(workspace: Workspace, date: string) {
 }
 
 function scriptWithItems(workspace: Workspace, date: string, items: BulletinScriptItem[]): BulletinScript {
-  return {
-    intro: bulletinIntro(workspace, date),
-    introMale: BULLETIN_INTRO_MALE,
-    items,
-    outro: bulletinOutro(workspace),
-    outroMale: BULLETIN_OUTRO_MALE,
-  };
+  return { anchor: bulletinAnchorRole(date), intro: bulletinIntro(workspace, date), items, outro: bulletinOutro(workspace) };
 }
 
 function parseIds(raw: string): string[] {
@@ -384,7 +377,7 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
       for (const role of ANCHOR_ROLES) {
         const file = videos[role];
         const track = audio[role];
-        if (file && track) anchors[role] = { videoPath: file, clips: track.clips, name: anchorNameOf(workspace, role) };
+        if (file && track) anchors[role] = { videoPath: file, clips: track.clips };
       }
       const composed = await composeBulletinVideo({
         bulletinId: bulletin.id,

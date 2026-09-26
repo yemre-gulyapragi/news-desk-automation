@@ -28,10 +28,6 @@ export function engineOf(workspace: Pick<Workspace, "anchorEngine">): AnchorEngi
   return workspace.anchorEngine === "did" ? "did" : "kaggle";
 }
 
-export function anchorNameOf(workspace: Pick<Workspace, "anchorPrimaryName" | "anchorSecondaryName">, role: AnchorRole) {
-  return (role === "female" ? workspace.anchorPrimaryName : workspace.anchorSecondaryName).trim();
-}
-
 export function parseAnchorVideos(raw: string): AnchorVideos {
   try {
     const data = JSON.parse(raw || "{}") as AnchorVideos;
@@ -54,12 +50,12 @@ export function readyVideos(videos: AnchorVideos) {
   return result;
 }
 
-/** Telegram/panel için kısa özet: "kadın ✓ · erkek ✗ (D-ID)" */
+/** Telegram/panel için kısa özet: "kadın ✓ (D-ID)" */
 export function anchorsSummary(provider: string, videos: AnchorVideos) {
-  if (provider !== "kaggle" && provider !== "did") return "yok (görüntü + dış ses)";
-  const mark = (state?: AnchorVideoState) =>
-    state?.status === "ready" ? "✓" : state?.status === "pending" ? "…" : state ? "✗" : "—";
-  const parts = ANCHOR_ROLES.map((role) => `${role === "female" ? "kadın" : "erkek"} ${mark(videos[role])}`);
+  const roles = ANCHOR_ROLES.filter((role) => videos[role]);
+  if ((provider !== "kaggle" && provider !== "did") || !roles.length) return "yok (görüntü + dış ses)";
+  const mark = (state?: AnchorVideoState) => (state?.status === "ready" ? "✓" : state?.status === "pending" ? "…" : "✗");
+  const parts = roles.map((role) => `${role === "female" ? "kadın" : "erkek"} ${mark(videos[role])}`);
   return `${parts.join(" · ")} (${ENGINE_LABELS[provider]})`;
 }
 
@@ -80,7 +76,7 @@ export type AnchorSetup = {
   mode: string;
   engine: AnchorEngine;
   readiness: EngineReadiness;
-  roles: Record<AnchorRole, AnchorImageInfo & { label: string; name: string }>;
+  roles: Record<AnchorRole, AnchorImageInfo & { label: string }>;
 };
 
 export async function anchorSetup(workspace: Workspace): Promise<AnchorSetup> {
@@ -91,8 +87,8 @@ export async function anchorSetup(workspace: Workspace): Promise<AnchorSetup> {
     engine: engineOf(workspace),
     readiness: engineReadiness(workspace),
     roles: {
-      female: { ...infos.female, label: ROLE_LABELS.female, name: anchorNameOf(workspace, "female") },
-      male: { ...infos.male, label: ROLE_LABELS.male, name: anchorNameOf(workspace, "male") },
+      female: { ...infos.female, label: ROLE_LABELS.female },
+      male: { ...infos.male, label: ROLE_LABELS.male },
     },
   };
 }

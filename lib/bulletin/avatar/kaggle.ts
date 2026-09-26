@@ -2,13 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Bulletin, Workspace } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { anchorImageUrl } from "@/lib/bulletin/anchor";
-import {
-  anchorNameOf,
-  parseAnchorVideos,
-  pendingRoles,
-  saveAnchorVideo,
-  updateAnchorVideo,
-} from "@/lib/bulletin/avatar";
+import { parseAnchorVideos, pendingRoles, saveAnchorVideo, updateAnchorVideo } from "@/lib/bulletin/avatar";
 import { ANCHOR_ROLES, type AnchorRole } from "@/lib/bulletin/script";
 import { istanbulDateTime } from "@/lib/bulletin/time";
 import { parseAnchorAudio } from "@/lib/bulletin/tts";
@@ -16,7 +10,6 @@ import { publicOrigin } from "@/lib/social-publish";
 
 export type BulletinJobTask = {
   role: AnchorRole;
-  anchorName: string;
   /** Spikerin yalnızca kamerada okuduğu parçalar (m4a, 48 kHz) */
   audioUrl: string;
   audioDuration: number;
@@ -75,7 +68,6 @@ async function toJob(bulletin: Bulletin, workspace: Workspace): Promise<Bulletin
       .filter((role) => audio[role])
       .map((role) => ({
         role,
-        anchorName: anchorNameOf(workspace, role),
         audioUrl: anchorAudioUrl(bulletin.id, role),
         audioDuration: audio[role]?.duration || 0,
         referenceImageUrl: anchorImageUrl(workspace.id, role, true),

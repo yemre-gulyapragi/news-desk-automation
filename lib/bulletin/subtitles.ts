@@ -1,12 +1,10 @@
-import type { AnchorRole, BulletinScript, SegmentKind } from "@/lib/bulletin/script";
+import type { BulletinScript, SegmentKind } from "@/lib/bulletin/script";
 import type { SegmentTiming, WordTiming } from "@/lib/bulletin/tts";
 import { FULL } from "@/lib/bulletin/card";
 
 const CENTER_X = FULL.width / 2;
 /** Kelime kelime altyazının dikey merkezi. */
 const SUBTITLE_Y = 1190;
-/** Spiker adı etiketi (manşet bandının hemen üstü). */
-const NAME_Y = 1296;
 /** Manşet / giriş / kapanış bandının dikey merkezi (Reels alt arayüzünün üstünde). */
 const BAND_Y = 1410;
 
@@ -86,7 +84,6 @@ export function buildBulletinAss(input: {
   segments: SegmentTiming[];
   totalDuration: number;
   visuals: SegmentVisual[];
-  names: Partial<Record<AnchorRole, string>>;
   /** Spikerli girişte bantta görünür: marka · akşam bülteni · tarih */
   introText: string;
   /** Kapanışta bir kez görünür: "Detaylar ... sitesinde / İyi akşamlar" */
@@ -104,7 +101,6 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Band,${font},54,&H00FFFFFF,&H00FFFFFF,&H10150C63,&H10150C63,-1,0,0,0,100,100,0,0,3,16,0,5,90,90,0,1
 Style: Sub,${font},54,&H0017A0D4,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,5,90,90,0,1
-Style: Name,${font},34,&H00141414,&H00141414,&H0017A0D4,&H0017A0D4,-1,0,0,0,100,100,1,0,3,10,0,5,0,0,0,1
 Style: Tag,${font},32,&H00FFFFFF,&H00FFFFFF,&H10150C63,&H10150C63,-1,0,0,0,100,100,2,0,3,10,0,9,0,0,0,1
 
 [Events]
@@ -147,13 +143,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
   input.segments.forEach((segment, index) => {
     const end = segmentEnd(index);
-    // Kamerada konuşan spikerin adı
-    const name = input.names[segment.role];
-    if (input.visuals[index] === "anchor" && name) {
-      events.push(
-        `Dialogue: 2,${assTime(segment.start)},${assTime(end)},Name,,0,0,0,,{\\an5\\pos(${CENTER_X},${NAME_Y})} ${escapeAss(name)} `,
-      );
-    }
     // Kelime kelime altyazı yalnızca haber cümlelerinde; giriş/kapanış yazısı bantta/kartta zaten var
     if (segment.kind !== "cam" && segment.kind !== "vo") return;
     const words = input.words.filter((word) => word.segment === index);

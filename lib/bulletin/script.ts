@@ -13,17 +13,16 @@ export type BulletinScriptItem = {
   line2: string;
 };
 
-/** Giriş ve kapanışın ilk satırını kadın, ikinci satırını erkek spiker okur. */
-export type BulletinScript = {
-  intro: string;
-  introMale: string;
-  items: BulletinScriptItem[];
-  outro: string;
-  outroMale: string;
-};
-
 export type AnchorRole = "female" | "male";
 export const ANCHOR_ROLES: AnchorRole[] = ["female", "male"];
+
+/** Bültenin tamamını (giriş, haberler, kapanış) günün tek spikeri okur. */
+export type BulletinScript = {
+  anchor: AnchorRole;
+  intro: string;
+  items: BulletinScriptItem[];
+  outro: string;
+};
 
 /** intro/outro/cam: spiker kamerada; vo: haber görüntüsü tam ekran, spiker dış ses. */
 export type SegmentKind = "intro" | "cam" | "vo" | "outro";
@@ -50,19 +49,17 @@ export function wordCount(text: string) {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
-/** Haberler sırayla: 1, 3, 5 kadın; 2, 4 erkek spiker. */
-export function itemRole(index: number): AnchorRole {
-  return index % 2 === 0 ? "female" : "male";
+/** Günlük sıra: bir gün kadın, ertesi gün erkek spiker (tarihin gün numarasına göre, yeniden üretimde değişmez). */
+export function bulletinAnchorRole(date: string): AnchorRole {
+  const [y, m, d] = date.split("-").map(Number);
+  const day = Math.floor(Date.UTC(y || 1970, (m || 1) - 1, d || 1) / 86400000);
+  return day % 2 === 0 ? "female" : "male";
 }
 
 /** Hedef süreye sığmak için haber başına kelime sınırı (giriş/kapanış ve sessizlikler düşülmüş). */
 export function itemWordBudget(workspace: Workspace, date: string, count: number) {
-  const fixed =
-    wordCount(bulletinIntro(workspace, date)) +
-    wordCount(BULLETIN_INTRO_MALE) +
-    wordCount(bulletinOutro(workspace)) +
-    wordCount(BULLETIN_OUTRO_MALE);
-  const gaps = count * (CAM_VO_GAP_SEC + SEGMENT_GAP_SEC) + 4 * SEGMENT_GAP_SEC;
+  const fixed = wordCount(bulletinIntro(workspace, date)) + wordCount(bulletinOutro(workspace));
+  const gaps = count * (CAM_VO_GAP_SEC + SEGMENT_GAP_SEC) + 2 * SEGMENT_GAP_SEC;
   const total = ((workspace.bulletinDurationSec || 45) - gaps) * WORDS_PER_SECOND - fixed;
   return Math.max(MIN_WORDS_PER_ITEM, Math.min(MAX_WORDS_PER_ITEM, Math.floor(total / Math.max(1, count))));
 }
@@ -74,9 +71,6 @@ function brandName(workspace: Workspace) {
 export function bulletinIntro(workspace: Workspace, date: string) {
   return `İyi akşamlar, ${brandName(workspace)} akşam bülteni, ${turkishLongDate(date)}.`;
 }
-
-export const BULLETIN_INTRO_MALE = "Günün öne çıkan haberleri.";
-export const BULLETIN_OUTRO_MALE = "İyi akşamlar.";
 
 export function bulletinOutro(workspace: Workspace) {
   const host = siteHost(workspace.siteUrl || "");
@@ -157,33 +151,23 @@ export function normalizeItem(
 }
 
 /**
- * Seslendirme ve montaj sırası: kadın + erkek giriş, her haber için spiker kamerada (line1) ve
- * görüntü üstüne dış ses (line2), kadın + erkek kapanış.
+ * Seslendirme ve montaj sırası: giriş, her haber için spiker kamerada (line1) ve görüntü üstüne
+ * dış ses (line2), kapanış. Hepsini günün spikeri okur.
  */
 export function scriptSegments(script: BulletinScript): ScriptSegment[] {
   const clean = (text: string) => text.replace(/\s+/g, " ").trim();
-  const segments: ScriptSegment[] = [
-    { kind: "intro", role: "female", index: -1, draftId: "", text: clean(script.intro) },
-    { kind: "intro", role: "male", index: -1, draftId: "", text: clean(script.introMale) },
-  ];
+  const role = script.anchor;
+  const segments: ScriptSegment[] = [{ kind: "intro", role, index: -1, draftId: "", text: clean(script.intro) }];
   script.items.forEach((item, index) => {
-    const role = itemRole(index);
     segments.push({ kind: "cam", role, index, draftId: item.draftId, text: clean(item.line1) });
     segments.push({ kind: "vo", role, index, draftId: item.draftId, text: clean(item.line2) });
   });
-  segments.push({ kind: "outro", role: "female", index: -1, draftId: "", text: clean(script.outro) });
-  segments.push({ kind: "outro", role: "male", index: -1, draftId: "", text: clean(script.outroMale) });
+  segments.push({ kind: "outro", role, index: -1, draftId: "", text: clean(script.outro) });
   return segments.filter((segment) => segment.text);
 }
 
 export function scriptToText(script: BulletinScript) {
-  return [
-    script.intro,
-    script.introMale,
-    ...script.items.map((item) => `${item.line1} ${item.line2}`.replace(/\s+/g, " ").trim()),
-    script.outro,
-    script.outroMale,
-  ]
+  return [script.intro, ...script.items.map((item) => `${item.line1} ${item.line2}`.replace(/\s+/g, " ").trim()), script.outro]
     .filter(Boolean)
     .join("\n");
 }
@@ -193,10 +177,9 @@ export function parseScript(raw: string): BulletinScript | null {
     const data = JSON.parse(raw || "{}") as Partial<BulletinScript>;
     if (!data || !Array.isArray(data.items)) return null;
     return {
+      anchor: data.anchor === "male" ? "male" : "female",
       intro: String(data.intro || ""),
-      introMale: String(data.introMale ?? BULLETIN_INTRO_MALE),
       outro: String(data.outro || ""),
-      outroMale: String(data.outroMale ?? BULLETIN_OUTRO_MALE),
       items: data.items.map((item) => ({
         draftId: String(item?.draftId || ""),
         headline: String(item?.headline || ""),
@@ -212,7 +195,7 @@ export function parseScript(raw: string): BulletinScript | null {
 function systemPrompt(workspace: Workspace, durationSec: number, budget: number) {
   const brand = brandName(workspace);
   const perItem = Math.round(budget / WORDS_PER_SECOND);
-  return `Sen ${brand} akşam video bülteninin metin yazarısın. Bülten ${durationSec} saniyelik dikey videodur; ana akım TV haberi gibi iki spiker haberleri sırayla sunar, her haber yaklaşık ${perItem} saniye.
+  return `Sen ${brand} akşam video bülteninin metin yazarısın. Bülten ${durationSec} saniyelik dikey videodur; ana akım TV haberi gibi spiker haberleri sunar, her haber yaklaşık ${perItem} saniye.
 
 Kesin kurallar:
 1. Her haber için tam iki kısa cümle yaz. line1: spiker kameraya bakarak okur, haberi açan manşet cümlesi. line2: haberin görüntüsü ekrana gelince dış ses olarak okunur, tek çarpıcı detay (rakam, isim, yer). İkisi toplam ${Math.max(6, budget - 3)}-${budget} kelime; bu sınırı asla aşma. Her cümle yüklemiyle biten tam cümle olsun.
@@ -246,7 +229,7 @@ export async function buildBulletinScript(input: {
   const intro = bulletinIntro(input.workspace, input.date);
   const outro = bulletinOutro(input.workspace);
   const budget = itemWordBudget(input.workspace, input.date, input.drafts.length);
-  const fixed = { intro, introMale: BULLETIN_INTRO_MALE, outro, outroMale: BULLETIN_OUTRO_MALE };
+  const fixed = { anchor: bulletinAnchorRole(input.date), intro, outro };
   const fallback: BulletinScript = { ...fixed, items: input.drafts.map((draft) => fallbackItem(draft, budget)) };
 
   if (!input.runtime.openaiApiKey.trim()) {

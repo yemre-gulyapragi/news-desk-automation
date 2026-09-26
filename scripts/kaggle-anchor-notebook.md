@@ -1,21 +1,23 @@
-# İki spiker: Kaggle GPU not defteri (SadTalker)
+# Günün spikeri: Kaggle GPU not defteri (SadTalker)
 
-Bülten TV haberi tarzındadır: kadın ve erkek spiker haberleri sırayla sunar, her haberde spiker ilk cümleyi kamerada
-okur, ikinci cümlede haberin kendi videosu/fotoğrafı tam ekran gelir. Panel her gün hazırlık saatinde (varsayılan 17:45)
-sesi üretir ve her spiker için **yalnızca kamerada okuduğu parçaları** içeren kısa bir ses çıkarır (spiker başına
-~15-25 sn). Bülten `avatar_pending` durumunda iş kuyruğuna girer. Zamanlanmış Kaggle not defteri işi çeker, her spiker
-için referans fotoğraf + kamera sesiyle SadTalker'da konuşan video üretir ve rol bazlı panele yükler.
+Bülten TV haberi tarzındadır: bülteni bir gün kadın, ertesi gün erkek spiker okur (tarihin gün numarasına göre). Spiker
+her haberin ilk cümlesini kamerada okur, ikinci cümlede haberin kendi videosu/fotoğrafı tam ekran gelir. Ekranda spiker
+adı ve yapay zeka ibaresi yoktur; yapay zeka notu yalnızca paylaşım metnindedir.
 
-Yedeğe geçiş saatine (yayın − `bulletinFallbackMinutes`, varsayılan 18:30) kadar gelmeyen spikerin kamera parçalarında
-haber görüntüsü gösterilir; ses değişmez. Hiç spiker gelmezse bülten görüntü + dış sesle çıkar. Geç gelen video saklanır
-ama kullanılmaz.
+Panel her gün hazırlık saatinde (varsayılan 17:45) sesi üretir ve günün spikeri için **yalnızca kamerada okuduğu
+parçaları** içeren kısa bir ses çıkarır (~20-30 sn). Bülten `avatar_pending` durumunda iş kuyruğuna girer. Zamanlanmış
+Kaggle not defteri işi çeker, referans fotoğraf + kamera sesiyle SadTalker'da konuşan video üretir ve panele yükler.
+Bir işte normalde tek görev (günün rolü) bulunur; kod listeyi döngüyle işler.
+
+Yedeğe geçiş saatine (yayın − `bulletinFallbackMinutes`, varsayılan 18:30) kadar video gelmezse kamera parçalarında haber
+görüntüsü gösterilir; ses değişmez. Geç gelen video saklanır ama kullanılmaz.
 
 Ücretli alternatif: Ayarlar → Akşam bülteni → Motor = **D-ID**. Bu durumda Kaggle gerekmez; panel aynı fotoğraf ve
 kamera sesini D-ID Talks API'ye kendisi gönderir.
 
 ## 1. Panel tarafı
 
-1. Ayarlar → Akşam bülteni → Spiker: **İki spiker**, Motor: **Kaggle GPU**. Kadın/erkek spiker adları ekranda görünür.
+1. Ayarlar → Akşam bülteni → Spiker: **Günlük sırayla**, Motor: **Kaggle GPU**.
 2. Aynı kartta **Kaggle iş anahtarı → Anahtar üret**; anahtar bir kez gösterilir, kopyala.
 3. Bülten → **Spikerler** kartına kadın ve erkek spiker fotoğrafını yükle (dikey 9:16, 1080x1920, göğüsten yukarı,
    kameraya bakan, ağzı kapalı, yazısız). Panel görseli 1080x1920'ye getirir.
@@ -25,7 +27,7 @@ kamera sesini D-ID Talks API'ye kendisi gönderir.
 
 | İstek | Açıklama |
 | --- | --- |
-| `GET /api/bulletin-jobs` | `{ jobs: [{ id, date, deadlineAt, tasks: [{ role, anchorName, audioUrl, audioDuration, referenceImageUrl }] }] }` |
+| `GET /api/bulletin-jobs` | `{ jobs: [{ id, date, deadlineAt, tasks: [{ role, audioUrl, audioDuration, referenceImageUrl }] }] }` |
 | `POST /api/bulletin-jobs` `{ "action": "claim", "id": "...", "message": "T4" }` | İş alındı bilgisi |
 | `POST /api/bulletin-jobs` `{ "action": "error", "id": "...", "role": "male", "message": "..." }` | Hata; `role` verilirse o spiker başarısız sayılır, diğeri beklenmeye devam eder |
 | `POST /api/bulletin-jobs/<id>/upload?role=female` | multipart alanı `video` (mp4) veya ham `video/mp4`; yanıt `{ ok, used }` |
@@ -39,8 +41,8 @@ kamera sesini D-ID Talks API'ye kendisi gönderir.
 
 - Accelerator: **GPU T4 x1** (veya P100). Internet: **On**. Persistence gerekmez.
 - Add-ons → Secrets: `PANEL_URL` (örn. `https://panel.example.com`), `JOB_TOKEN` (panelden kopyalanan anahtar).
-- Schedule: günlük, **14:50 UTC** (= 17:50 İstanbul). Not defteri 25 dk boyunca iş bekler. İki spiker toplam ~40 sn ses
-  olduğundan T4'te üretim ~5-10 dk sürer; haftalık GPU kotası (~30 saat) rahat yeter.
+- Schedule: günlük, **14:50 UTC** (= 17:50 İstanbul). Not defteri 25 dk boyunca iş bekler. Günün spikeri ~20-30 sn ses
+  olduğundan T4'te üretim ~3-6 dk sürer; haftalık GPU kotası (~30 saat) rahat yeter.
 
 ## 4. Örnek not defteri (Python)
 

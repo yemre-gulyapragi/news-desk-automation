@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { bulletinCandidateList, generateNow } from "@/lib/bulletin/pipeline";
+import { bulletinAnchorRole } from "@/lib/bulletin/script";
 import { istanbulDate } from "@/lib/bulletin/time";
 import { bulletinView } from "@/lib/bulletin/view";
 
@@ -45,8 +46,7 @@ export async function GET(request: Request) {
       bulletinDurationSec: workspace.bulletinDurationSec,
       bulletinAnchorMode: workspace.bulletinAnchorMode === "none" ? "none" : "auto",
       anchorEngine: workspace.anchorEngine === "did" ? "did" : "kaggle",
-      anchorPrimaryName: workspace.anchorPrimaryName,
-      anchorSecondaryName: workspace.anchorSecondaryName,
+      anchorOfDay: bulletinAnchorRole(date),
       hasTelegram: Boolean(workspace.telegramBotToken && workspace.telegramChatId),
     },
     bulletin: bulletin ? await bulletinView(bulletin) : null,

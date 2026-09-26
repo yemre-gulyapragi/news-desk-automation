@@ -16,7 +16,7 @@ const FPS = 30;
 const W = FULL.width;
 const H = FULL.height;
 
-export type ComposeAnchor = { videoPath: string; clips: AnchorClip[]; name: string };
+export type ComposeAnchor = { videoPath: string; clips: AnchorClip[] };
 
 export type ComposeResult = {
   videoPath: string;
@@ -196,15 +196,12 @@ export async function composeBulletinVideo(input: {
     const logoIndex = addInput(["-i", logoFile]);
     const audioIndex = addInput(["-i", absolutePublicFile(input.audioPath)]);
 
-    const names: Partial<Record<AnchorRole, string>> = {};
-    for (const role of Object.keys(input.anchors) as AnchorRole[]) names[role] = input.anchors[role]?.name || "";
     const ass = buildBulletinAss({
       script: input.script,
       words: input.words,
       segments: input.segments,
       totalDuration: total,
       visuals,
-      names,
       introText: `${identity.brand} · Akşam Bülteni\n${longDate}`,
       outroText: host ? `Detaylar ${host} sitesinde\nİyi akşamlar` : "Detaylar sitemizde\nİyi akşamlar",
     });

@@ -1,6 +1,6 @@
 import type { Bulletin } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { anchorNameOf, anchorsSummary, parseAnchorVideos } from "@/lib/bulletin/avatar";
+import { anchorsSummary, parseAnchorVideos } from "@/lib/bulletin/avatar";
 import { ANCHOR_ROLES } from "@/lib/bulletin/script";
 import { fallbackMinute, parseLog } from "@/lib/bulletin/pipeline";
 import { bulletinCoverPath, bulletinScriptOf } from "@/lib/bulletin/publish";
@@ -60,7 +60,6 @@ export async function bulletinView(bulletin: Bulletin) {
     anchorSummary: anchorsSummary(bulletin.avatarProvider, videos),
     anchors: ANCHOR_ROLES.map((role) => ({
       role,
-      name: workspace ? anchorNameOf(workspace, role) : "",
       status: videos[role]?.status || "",
       error: videos[role]?.error || "",
       videoUrl: videos[role]?.status === "ready" ? videos[role]?.path || "" : "",

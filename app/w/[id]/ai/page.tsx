@@ -68,8 +68,6 @@ export default function AiPage() {
   const [bulletinAnchorMode, setBulletinAnchorMode] = useState("auto");
   const [hasKaggleJobToken, setHasKaggleJobToken] = useState(false);
   const [kaggleTokenPlain, setKaggleTokenPlain] = useState("");
-  const [anchorPrimaryName, setAnchorPrimaryName] = useState("");
-  const [anchorSecondaryName, setAnchorSecondaryName] = useState("");
   const [anchorEngine, setAnchorEngine] = useState("kaggle");
   const [didApiKey, setDidApiKey] = useState("");
   const [hasDidApiKey, setHasDidApiKey] = useState(false);
@@ -110,8 +108,6 @@ export default function AiPage() {
     setBulletinDurationSec(identity.bulletinDurationSec || 45);
     setBulletinAnchorMode(identity.bulletinAnchorMode || "auto");
     setHasKaggleJobToken(Boolean(identity.hasKaggleJobToken));
-    setAnchorPrimaryName(identity.anchorPrimaryName || "");
-    setAnchorSecondaryName(identity.anchorSecondaryName || "");
     setAnchorEngine(identity.anchorEngine === "did" ? "did" : "kaggle");
     setDidApiKey(identity.didApiKey || "");
     setHasDidApiKey(Boolean(identity.hasDidApiKey));
@@ -149,8 +145,6 @@ export default function AiPage() {
         bulletinNewsCount,
         bulletinDurationSec,
         bulletinAnchorMode,
-        anchorPrimaryName,
-        anchorSecondaryName,
         anchorEngine,
         didApiKey,
       }),
@@ -366,9 +360,10 @@ export default function AiPage() {
         <div>
           <h3 className="font-medium">Akşam bülteni</h3>
           <p className="mt-1 text-sm text-muted">
-            Günde bir kez, günün haberlerinden TV haberi tarzında dikey video bülten üretir: kadın ve erkek spiker haberleri
-            sırayla sunar, her haberde spiker ilk cümleyi kamerada okur, ardından haberin kendi videosu/fotoğrafı tam ekran
-            gelir. Video Telegram’a onaya düşer; yayın saatinde Reels + hikaye + Facebook’a gider.
+            Günde bir kez, günün haberlerinden TV haberi tarzında dikey video bülten üretir: bülteni bir gün kadın, ertesi gün
+            erkek spiker okur; her haberde spiker ilk cümleyi kamerada okur, ardından haberin kendi videosu/fotoğrafı tam ekran
+            gelir. Ekranda spiker adı ve yapay zeka ibaresi yoktur; yapay zeka notu yalnızca paylaşım metnindedir. Video
+            Telegram’a onaya düşer; yayın saatinde Reels + hikaye + Facebook’a gider.
           </p>
         </div>
         <label className="flex items-center gap-2 text-sm">
@@ -430,20 +425,12 @@ export default function AiPage() {
           </label>
         </div>
         <div className="grid gap-3 md:grid-cols-3">
-          <label className="grid gap-1 text-sm">
+          <label className="grid gap-1 text-sm md:col-span-3">
             Spiker
             <select className="field" value={bulletinAnchorMode} onChange={(e) => setBulletinAnchorMode(e.target.value)}>
-              <option value="auto">İki spiker (kadın + erkek); gelmeyenin yerine haber görüntüsü</option>
+              <option value="auto">Günlük sırayla: bir gün kadın, ertesi gün erkek spiker (gelmezse haber görüntüsü)</option>
               <option value="none">Spikersiz — haber görüntüsü + dış ses</option>
             </select>
-          </label>
-          <label className="grid gap-1 text-sm">
-            Kadın spiker adı (ekranda görünür)
-            <input className="field" value={anchorPrimaryName} onChange={(e) => setAnchorPrimaryName(e.target.value)} placeholder="Boş bırakılırsa ad gösterilmez" />
-          </label>
-          <label className="grid gap-1 text-sm">
-            Erkek spiker adı (ekranda görünür)
-            <input className="field" value={anchorSecondaryName} onChange={(e) => setAnchorSecondaryName(e.target.value)} placeholder="Boş bırakılırsa ad gösterilmez" />
           </label>
         </div>
         <div className="grid gap-3 md:grid-cols-2">
@@ -503,7 +490,7 @@ export default function AiPage() {
         </div>
         <p className="text-xs text-muted">
           Sesler: kadın spiker Edge tr-TR-EmelNeural, erkek spiker tr-TR-AhmetNeural (+%10 hız; Edge yoksa Piper tek ses).
-          Spiker videoları yayına {bulletinFallbackMinutes} dk kala gelmezse gelmeyenin yerine haber görüntüsü kullanılır.
+          Spiker videosu yayına {bulletinFallbackMinutes} dk kala gelmezse spiker yerine haber görüntüsü kullanılır.
           Spiker fotoğrafları Bülten sayfasındaki Spikerler kartından yüklenir. D-ID seçiliyse Kaggle anahtarı gerekmez.
         </p>
         <button className="btn-accent btn" type="button" onClick={saveIdentity}>
