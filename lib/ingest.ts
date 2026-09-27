@@ -36,7 +36,7 @@ const MAX_PER_SOURCE = 3;
 /** passAll (ilçe) kaynakları: bir taramada en fazla bu kadar yeni haber; kalanı sonraki taramada. */
 const MAX_PER_PASSALL_SOURCE = 8;
 /** Apify (Instagram / Facebook hesabı) kaynakları bu kadar saatte bir çekilir; ücretsiz kredi aylık sınırlı. */
-const APIFY_INTERVAL_HOURS = Number(process.env.APIFY_INTERVAL_HOURS || 4);
+const APIFY_INTERVAL_HOURS = Number(process.env.APIFY_INTERVAL_HOURS || 6);
 
 export type IngestStats = {
   scanned: number;
@@ -117,8 +117,8 @@ async function collectFromSource(source: Source, limit = MAX_FEED_ITEMS, workspa
       platform: source.type === "apify_instagram" ? "instagram" : "facebook",
       handle: source.handle || source.url,
       author: source.name.replace(/\s*\((Instagram|Facebook)\)$/i, ""),
-      limit: 4,
-      newerThanDays: 2,
+      limit: 3,
+      newerThanDays: 1,
     });
     return posts;
   }

@@ -149,7 +149,7 @@ export default function SourcesPage() {
               <option value="dengeli">Ton: dengeli</option>
             </select>
             <p className="text-xs text-muted md:col-span-2">
-              Hesap {`4 saatte bir`} Apify ile çekilir (Yapay zeka API sayfasına Apify anahtarı gerekir). Her paylaşım Telegram onayına düşer; yorumlu haberler otomatik yayınlanmaz.
+              Hesap 6 saatte bir Apify ile çekilir (Yapay zeka API sayfasına Apify anahtarı gerekir). Her paylaşım Telegram onayına düşer; yorumlu haberler otomatik yayınlanmaz.
             </p>
           </>
         ) : null}
