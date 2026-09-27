@@ -12,7 +12,7 @@ Gerekli: `pip install paramiko` ve VDS_PASS (sunucu root parolası) veya VDS_KEY
   (VDS_KEY verilmezse ~/.ssh/otomasyon_vds varsa otomatik kullanılır.)
 
 Neyi kıyaslar: app/, components/, lib/, scripts/, prisma/schema.prisma, public/brand/,
-package.json, next.config.ts, tsconfig.json, postcss.config.mjs, eslint.config.mjs, vercel.json.
+package.json, instrumentation.ts, next.config.ts, tsconfig.json, postcss.config.mjs, eslint.config.mjs, vercel.json.
 .env, public/uploads, node_modules, .next ve dev.db'ye dokunmaz.
 
 prisma/schema.prisma değişmişse otomatik `prisma db push` + `prisma generate`,
@@ -51,6 +51,7 @@ INCLUDE = [
     "public/brand",
     "prisma/schema.prisma",
     "package.json",
+    "instrumentation.ts",
     "next.config.ts",
     "tsconfig.json",
     "postcss.config.mjs",

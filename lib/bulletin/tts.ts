@@ -76,15 +76,31 @@ import asyncio, json, sys
 import edge_tts
 text_file, out_mp3, out_json, voice, rate = sys.argv[1:6]
 text = open(text_file, encoding="utf-8").read()
-async def main():
+async def once():
     com = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
-    words = []
+    words, audio = [], bytearray()
+    async for chunk in com.stream():
+        if chunk["type"] == "audio":
+            audio.extend(chunk["data"])
+        elif chunk["type"] == "WordBoundary":
+            words.append({"word": chunk["text"], "start": chunk["offset"] / 10_000_000, "end": (chunk["offset"] + chunk["duration"]) / 10_000_000})
+    if not audio:
+        raise RuntimeError("bos ses")
+    return words, bytes(audio)
+async def main():
+    # Sunucu aginda bağlanma hatalari oluyor; her deneme yeni baglanti acar.
+    last = None
+    for attempt in range(4):
+        try:
+            words, audio = await once()
+            break
+        except Exception as exc:
+            last = exc
+            await asyncio.sleep(2 * (attempt + 1))
+    else:
+        raise last
     with open(out_mp3, "wb") as f:
-        async for chunk in com.stream():
-            if chunk["type"] == "audio":
-                f.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                words.append({"word": chunk["text"], "start": chunk["offset"] / 10_000_000, "end": (chunk["offset"] + chunk["duration"]) / 10_000_000})
+        f.write(audio)
     json.dump(words, open(out_json, "w", encoding="utf-8"), ensure_ascii=False)
 asyncio.run(main())
 `;
@@ -206,10 +222,21 @@ async function synthesizeEdgeCli(cli: string, voice: string, text: string, dir: 
   const textFile = path.join(dir, `${name}.txt`);
   const mp3 = path.join(dir, `${name}.mp3`);
   await writeFile(textFile, text, "utf8");
-  await run(cli, ["--voice", voice, `--rate=${EDGE_RATE}`, "--file", textFile, "--write-media", mp3], 90000);
-  const buffer = await readFile(mp3);
-  if (buffer.length < 1000) throw new Error("Edge TTS boş ses döndürdü");
-  return { file: mp3, words: [] as RawWord[] };
+  // Sunucu ağında bağlanma hataları oluyor; her deneme yeni bağlantı açar.
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await run(cli, ["--voice", voice, `--rate=${EDGE_RATE}`, "--file", textFile, "--write-media", mp3], 90000);
+      const buffer = await readFile(mp3).catch(() => Buffer.alloc(0));
+      if (buffer.length < 1000) throw new Error("Edge TTS boş ses döndürdü");
+      return { file: mp3, words: [] as RawWord[] };
+    } catch (error) {
+      lastError = error;
+      await rm(mp3, { force: true }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Edge TTS başarısız");
 }
 
 async function synthesizePiper(piper: string, text: string, dir: string, name: string) {
