@@ -214,7 +214,10 @@ async function processCandidate(
     stats.skippedLowQuality += 1;
     return false;
   }
-  const dedupeKey = makeDedupeKey(item.title, item.url);
+  // Aynı kişinin Instagram ve Facebook'taki aynı paylaşımı tek haber olsun: sosyal hesaplarda anahtar yalnızca metinden.
+  const dedupeKey = source.type.startsWith("apify_")
+    ? makeDedupeKey(item.title, "https://sosyal-hesap.local/")
+    : makeDedupeKey(item.title, item.url);
   const existing = await prisma.rawItem.findUnique({ where: { dedupeKey } });
   if (existing) {
     stats.skippedDuplicate += 1;

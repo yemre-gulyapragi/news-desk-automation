@@ -105,7 +105,7 @@ Kesin kurallar:
 6. eventType: diger. hook: en fazla 60 karakter, vurucu ama paylaşımda geçen olguya dayalı. place: ilçe adı varsa. lead / detail / status: kısa cümleler.
 7. captionX (en fazla 200 karakter), captionInstagram ve captionFacebook (5-9 cümle) yorumun özünü de taşısın.
 8. personName: paylaşımı yapan kişinin Ad Soyad'ı. topicHint: 3-6 kelimelik konu.
-9. Paylaşım haber değeri taşımıyorsa (kutlama, bayram mesajı, reklam) skip=true.
+9. Paylaşım haber değeri taşımıyorsa (kutlama, bayram / özel gün mesajı, taziye, başsağlığı, geçmiş olsun, anma, reklam) skip=true.
 10. Cevabın yalnızca tek JSON nesnesi.
 
 JSON:
