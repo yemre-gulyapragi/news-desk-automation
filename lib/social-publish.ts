@@ -3,6 +3,7 @@ import path from "path";
 import type { Draft } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { composeFeedFrame, composeStoryFrame, saveFramedJpeg, usesNewFrameFormat } from "@/lib/frame";
+import { cardTitle } from "@/lib/social-text";
 import { ensureSourcePhoto, isSocialPhotoAsset } from "@/lib/images";
 import { jpegFromAsset } from "@/lib/jpeg";
 import { oauth1Header } from "@/lib/oauth1";
@@ -800,7 +801,7 @@ async function upsertFramedAsset(draftId: string, reason: string, relPath: strin
 }
 
 export async function ensureFramedDraftMedia(
-  draft: { id: string; title: string; sourceUrl?: string | null; createdAt?: Date | string },
+  draft: { id: string; title: string; eventType?: string; hook?: string; sourceUrl?: string | null; createdAt?: Date | string },
   opts?: { stillVideo?: boolean },
 ) {
   await ensureSourcePhoto(draft.id);
@@ -833,9 +834,11 @@ export async function ensureFramedDraftMedia(
     };
   }
 
+  // Kart üstünde uzun başlık yerine kısa vurucu yazı (SON DAKİKA | ...); fotoğraf öne çıkar.
+  const cardText = cardTitle(draft.eventType || "diger", draft.hook || "", draft.title);
   const [feedBuffer, storyBuffer] = await Promise.all([
-    composeFeedFrame(sourceJpeg, draft.title),
-    composeStoryFrame(sourceJpeg, draft.title),
+    composeFeedFrame(sourceJpeg, cardText),
+    composeStoryFrame(sourceJpeg, cardText),
   ]);
   const [feedPath, storyPath] = await Promise.all([
     saveFramedJpeg(`${draft.id}-cerceve-feed.jpg`, feedBuffer),
@@ -909,7 +912,7 @@ export async function publishDraftToSocial(
           localVideo,
           `${draft.id}-cerceve-reel.mp4`,
           "story",
-          draft.title,
+          cardTitle(draft.eventType, draft.hook, draft.title),
         );
         const framed = await upsertFramedAsset(draft.id, "Ornek video", framedPath);
         videoAsset = { ...videoAsset, id: framed.id, path: framedPath, remoteUrl: videoAsset.remoteUrl || "" };

@@ -149,6 +149,8 @@ model Draft {
   sourceDate       String
   personName       String    @default("")
   topicHint        String    @default("")
+  eventType        String    @default("diger")
+  hook             String    @default("")
   status           String    @default("pending")
   channels         String    @default("instagram,x,facebook")
   rejectReason     String    @default("")

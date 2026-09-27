@@ -210,6 +210,8 @@ async function processCandidate(workspace: Workspace, source: Source, item: Cand
       sourceDate: formatSourceDate(item.publishedAt),
       personName: rewritten.personName,
       topicHint: rewritten.topicHint,
+      eventType: rewritten.eventType,
+      hook: rewritten.hook,
       status: "pending",
       channels: "site,instagram,facebook,x",
     },

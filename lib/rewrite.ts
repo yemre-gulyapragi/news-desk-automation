@@ -1,8 +1,9 @@
 import OpenAI from "openai";
 import type { Workspace } from "@prisma/client";
 import { formatSourceDate } from "@/lib/extract";
-import { buildRewriteUserPrompt, editorSystemPrompt, withIdentityDefaults } from "@/lib/prompt";
+import { buildRewriteUserPrompt, editorSystemPrompt, siteHost, withIdentityDefaults } from "@/lib/prompt";
 import { cleanSiteTitle, formatSiteBody } from "@/lib/site-format";
+import { buildHook, composeSocialCaptions, normalizeEventType, type EventType } from "@/lib/social-text";
 import { recordUsage, tokenCost } from "@/lib/usage";
 import type { AiRuntime } from "@/lib/workspace";
 
@@ -13,12 +14,36 @@ export type RewriteResult =
       title: string;
       summary: string;
       body: string;
+      eventType: EventType;
+      hook: string;
       captionX: string;
       captionInstagram: string;
       captionFacebook: string;
       personName: string;
       topicHint: string;
     };
+
+/** Model parçalarından platform metinlerini kurar; parçalar eksikse modelin düz metinleri kalır. */
+function socialFromParts(
+  parsed: Record<string, unknown>,
+  input: { title: string; body: string; summary: string; host: string; brand: string },
+) {
+  const eventType = normalizeEventType(parsed.eventType);
+  const hook = buildHook(parsed.hook, input.title, input.body);
+  const lead = String(parsed.lead || "").trim() || input.summary;
+  if (!lead) return { eventType, hook, captions: null };
+  const captions = composeSocialCaptions({
+    eventType,
+    hook,
+    place: String(parsed.place || ""),
+    lead,
+    detail: String(parsed.detail || ""),
+    status: String(parsed.status || ""),
+    host: input.host,
+    brand: input.brand,
+  });
+  return { eventType, hook, captions };
+}
 
 function firstSentences(text: string, count: number): string {
   const parts = text
@@ -42,11 +67,14 @@ function fallbackRewrite(input: {
       /(?:Belediye Başkanı|Başkan|Bakan|Vali|Cumhurbaşkanı)\s+([A-ZÇĞİÖŞÜ][a-zçğıöşü]+(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü]+){0,2})/,
     )?.[1] ?? "";
 
+  const title = cleanSiteTitle(input.title, input.sourceName);
   return {
     skip: false,
-    title: cleanSiteTitle(input.title, input.sourceName),
+    title,
     summary,
     body: formatSiteBody(body, input.sourceName, input.sourceUrl),
+    eventType: "diger",
+    hook: buildHook("", title, body),
     captionX: `${input.title}\n\n${firstSentences(input.content, 2)}`.slice(0, 240),
     captionInstagram: `${input.title}\n\n${body.slice(0, 1600)}`.trim(),
     captionFacebook: `${input.title}\n\n${body.slice(0, 1600)}`.trim(),
@@ -165,14 +193,25 @@ export async function rewriteItem(input: {
     });
   }
 
+  const title = cleanSiteTitle(parsed.title, input.sourceName);
+  const body = formatSiteBody(parsed.body, input.sourceName, input.sourceUrl);
+  const social = socialFromParts(parsed as unknown as Record<string, unknown>, {
+    title,
+    body,
+    summary: parsed.summary || "",
+    host: siteHost(identity.siteUrl || "") || "ornekhaber.com",
+    brand: identity.brand,
+  });
   return {
     skip: false,
-    title: cleanSiteTitle(parsed.title, input.sourceName),
+    title,
     summary: parsed.summary,
-    body: formatSiteBody(parsed.body, input.sourceName, input.sourceUrl),
-    captionX: parsed.captionX,
-    captionInstagram: parsed.captionInstagram,
-    captionFacebook: parsed.captionFacebook,
+    body,
+    eventType: social.eventType,
+    hook: social.hook,
+    captionX: social.captions?.captionX || parsed.captionX,
+    captionInstagram: social.captions?.captionInstagram || parsed.captionInstagram,
+    captionFacebook: social.captions?.captionFacebook || parsed.captionFacebook,
     personName: parsed.personName || "",
     topicHint: parsed.topicHint || "",
   };

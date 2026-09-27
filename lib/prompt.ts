@@ -62,13 +62,20 @@ Kesin kurallar:
 7. Şehir / ilçe geçiyorsa koru; geçmiyorsa uydurma.
 8. personName: yalnızca Ad Soyad. Emin değilsen boş.
 9. topicHint: 3-6 kelimelik konu, kişi adı değil.
-10. captionInstagram ve captionFacebook haberi tam anlatsın: başlık + kim, ne, nerede, ne zaman, nasıl. 6-12 cümle, 800-1800 karakter. Eksik bırakma, uydurma. Kaynak cümlesini kopyalama. captionX: 2-3 cümle, en fazla 240 karakter.
+10. Sosyal medya parçaları (şablonu sistem kurar, sen parçaları yazarsın):
+   - eventType: son_dakika | kaza | asayis | hava | belediye | ekonomi | saglik | egitim | spor | kultur | ilginc | diger. Son 2 saatte olmuş, sürüyor ve acil ise son_dakika.
+   - hook: sosyal medya için vurucu başlık, en fazla 60 karakter, tek satır, emoji yok. Önce olay, sonra detay ("ŞANLIURFA'DA YOLLAR GÖLE DÖNDÜ", "KAZA ANI KAMERADA"). Merak uyandır ama yalnızca haberde geçen bir olguya dayan; olmayan bir şeyi ima etme, soru işareti ve "şok", "inanılmaz" gibi sözler yok.
+   - place: ilçe/mahalle adı (örn. "Karaköprü"); bilinmiyorsa boş.
+   - lead: ne oldu, 1-2 cümle, haberi anlatır.
+   - detail: en önemli ayrıntı, 1 cümle.
+   - status: son durum (yaralı var mı, yol açık mı, ekipler nerede), 1 cümle; yoksa boş.
+   - captionX: 2 cümle, en fazla 200 karakter. captionInstagram ve captionFacebook: haberi tam anlatan 5-9 cümle (parçalar eksikse yedek olarak kullanılır).
 11. Şanlıurfa, Urfa veya ilçe yoksa ve konu başka şehir / dünya / magazin ise skip=true.
-12. Başlık net ve okunur olsun; ünlem yığma, ajans dili kopyalama.
+12. Site başlığı (title) düz ve okunur olsun; ünlem yığma, ajans dili kopyalama. Vurucu ton yalnızca hook'ta.
 13. Cevabın yalnızca tek JSON nesnesi.
 
 JSON:
-{"skip":false,"reason":"","title":"","summary":"","body":"","captionX":"","captionInstagram":"","captionFacebook":"","personName":"","topicHint":""}`;
+{"skip":false,"reason":"","title":"","summary":"","body":"","eventType":"","hook":"","place":"","lead":"","detail":"","status":"","captionX":"","captionInstagram":"","captionFacebook":"","personName":"","topicHint":""}`;
 }
 
 export const EDITOR_SYSTEM_PROMPT = editorSystemPrompt({
