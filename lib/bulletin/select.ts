@@ -2,6 +2,7 @@ import type { Draft, DraftAsset, RawItem } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { istanbulDayRange, previousDate } from "@/lib/bulletin/time";
 import { isSocialPhotoAsset } from "@/lib/images";
+import { SITE_MANUAL_SOURCE } from "@/lib/site-haber";
 import { isVideoAsset } from "@/lib/video";
 
 export type BulletinDraft = Draft & { rawItem: RawItem; assets: DraftAsset[] };
@@ -148,6 +149,9 @@ export function pickDistinct(
   maxPerEvent = Number.POSITIVE_INFINITY,
 ) {
   const sorted = [...candidates].sort((a, b) => {
+    // Site panelinden elle girilen haberler bültende önce gelir.
+    const manual = Number(b.sourceName === SITE_MANUAL_SOURCE) - Number(a.sourceName === SITE_MANUAL_SOURCE);
+    if (manual !== 0) return manual;
     const diff = (b.rawItem?.qualityScore || 0) - (a.rawItem?.qualityScore || 0);
     if (diff !== 0) return diff;
     const media = mediaRank(b) - mediaRank(a);

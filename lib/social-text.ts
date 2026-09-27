@@ -139,11 +139,11 @@ function sentence(value: string) {
   return /[.!?…]$/.test(text) ? text : `${text}.`;
 }
 
-/** Kart üzerindeki kısa yazı: SON DAKİKA | HOOK ya da yalnızca hook. */
+/** Kart üzerindeki yazı: vurucu başlık varsa o (SON DAKİKA | ...), yoksa haberin standart başlığı olduğu gibi. */
 export function cardTitle(eventType: string, hook: string, title: string) {
-  const type = normalizeEventType(eventType);
-  const text = hook.trim() || upperTr(title);
-  return type === "son_dakika" && !/^son dakika/i.test(text) ? `SON DAKİKA | ${text}` : text;
+  const text = hook.trim();
+  if (!text) return title;
+  return normalizeEventType(eventType) === "son_dakika" && !/^son dakika/i.test(text) ? `SON DAKİKA | ${text}` : text;
 }
 
 export function composeSocialCaptions(parts: SocialParts) {

@@ -259,6 +259,41 @@ export async function notifyDraftForApproval(draftId: string) {
   await sendDraftMessage(token, chatId, draft);
 }
 
+/**
+ * Site panelinden elle girilen haber paylaşıldıktan sonra: Instagram / Facebook sonucu ve X için elle
+ * paylaşılacak paket (çerçeveli görsel, başlık, link, tam metin).
+ */
+export async function sendSiteShareReport(draftId: string, xLink: string) {
+  const draft = await prisma.draft.findUnique({
+    where: { id: draftId },
+    include: { workspace: true, assets: { orderBy: { createdAt: "desc" } } },
+  });
+  if (!draft) return;
+  const { telegramBotToken: token, telegramChatId: chatId } = draft.workspace;
+  if (!token.trim() || !chatId.trim()) return;
+
+  const summary = publishSummary({ ...draft, channels: draft.channels });
+  await sendTelegramText(token, chatId, summary.text.replace(/\nX: gitmedi/, ""));
+
+  const framed = await ensureFramedDraftMedia(draft, { stillVideo: false }).catch(() => null);
+  const jpeg = framed?.feedJpeg || framed?.sourceJpeg;
+  const caption = `X için (elle paylaş)\n\n${draft.title}\n\n${xLink}`.slice(0, 1024);
+  if (jpeg) {
+    const form = new FormData();
+    form.append("chat_id", chatId);
+    form.append("caption", caption);
+    form.append("photo", new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "x-gorsel.jpg");
+    const sent = await telegramCall(token, "sendPhoto", form, false);
+    if (!sent.ok) await sendTelegramText(token, chatId, caption);
+  } else {
+    await sendTelegramText(token, chatId, caption);
+  }
+  const fullText = `${draft.title}\n\n${draft.body.trim()}`;
+  for (let offset = 0; offset < fullText.length && offset < 12000; offset += 3900) {
+    await sendTelegramText(token, chatId, fullText.slice(offset, offset + 3900));
+  }
+}
+
 async function editTelegram(
   token: string,
   chatId: string,
