@@ -5,11 +5,31 @@ import { requireWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
 
+/** Kaynaklar + son 24 saat raporu: kaynak başına taranan, taslak olan, filtrelenen. */
 export async function GET(request: Request) {
   const workspaceId = new URL(request.url).searchParams.get("workspaceId");
   if (!workspaceId) return NextResponse.json({ error: "workspaceId gerekli" }, { status: 400 });
   const workspace = await requireWorkspace(workspaceId);
-  return NextResponse.json(workspace.sources);
+  const since = new Date(Date.now() - 24 * 3600 * 1000);
+  const rows = await prisma.rawItem.groupBy({
+    by: ["sourceId", "status"],
+    where: { workspaceId, createdAt: { gte: since } },
+    _count: { _all: true },
+  });
+  const stats = new Map<string, { scanned: number; drafted: number; skipped: number }>();
+  for (const row of rows) {
+    const entry = stats.get(row.sourceId) || { scanned: 0, drafted: 0, skipped: 0 };
+    entry.scanned += row._count._all;
+    if (row.status === "drafted") entry.drafted += row._count._all;
+    if (row.status === "skipped") entry.skipped += row._count._all;
+    stats.set(row.sourceId, entry);
+  }
+  return NextResponse.json(
+    workspace.sources.map((source) => ({
+      ...source,
+      stats24h: stats.get(source.id) || { scanned: 0, drafted: 0, skipped: 0 },
+    })),
+  );
 }
 
 export async function POST(request: Request) {
@@ -24,15 +44,32 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+  const linkPattern = String(body.linkPattern || "").trim();
+  if (linkPattern) {
+    try {
+      new RegExp(linkPattern, "i");
+    } catch {
+      return NextResponse.json({ error: "Link deseni geçerli bir düzenli ifade değil." }, { status: 400 });
+    }
+  }
   const source = await prisma.source.create({
     data: {
       workspaceId: workspace.id,
-      type: platform === "rss" ? "rss" : platform === "web" ? "news_url" : "social_url",
-      platform,
+      type:
+        platform === "rss"
+          ? "rss"
+          : platform === "html_list"
+            ? "html_list"
+            : platform === "web"
+              ? "news_url"
+              : "social_url",
+      platform: platform === "html_list" ? "web" : platform,
       name: String(body.name || handle || "Kaynak"),
       url,
       handle,
       trust: String(body.trust || "secondary"),
+      passAll: Boolean(body.passAll),
+      linkPattern,
     },
   });
   return NextResponse.json(source);

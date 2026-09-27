@@ -91,6 +91,8 @@ export async function rewriteItem(input: {
   sourceName: string;
   sourceUrl: string;
   publishedAt: Date | null;
+  /** İlçe kaynakları: Urfa adı geçmese de yerel kabul edilir, atlanmaz. */
+  alwaysLocal?: boolean;
 }): Promise<RewriteResult> {
   const sourceDate = formatSourceDate(input.publishedAt);
 
@@ -122,6 +124,9 @@ export async function rewriteItem(input: {
         sourceName: input.sourceName,
         sourceUrl: input.sourceUrl,
         sourceDate,
+        note: input.alwaysLocal
+          ? "Bu kaynak Şanlıurfa'nın bir ilçesine ait (belediye / ilçe haber sitesi). Haber yereldir; şehir adı geçmese de 11. kuralı uygulama, skip verme. Gerekirse başlığa ilçe adını ekle."
+          : "",
       }),
     },
   ];

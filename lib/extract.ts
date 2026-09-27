@@ -42,6 +42,73 @@ export function extractArticle(html: string, fallbackTitle = ""): { title: strin
   };
 }
 
+/** Haber sayfasının yayın tarihi (meta / time etiketi); yoksa null. */
+export function extractPublishedAt(html: string): Date | null {
+  const $ = cheerio.load(html);
+  const candidates = [
+    $('meta[property="article:published_time"]').attr("content"),
+    $('meta[name="pubdate"]').attr("content"),
+    $('meta[name="date"]').attr("content"),
+    $('meta[itemprop="datePublished"]').attr("content"),
+    $("time[datetime]").first().attr("datetime"),
+  ];
+  for (const raw of candidates) {
+    const value = (raw || "").trim();
+    if (!value) continue;
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) return date;
+  }
+  return null;
+}
+
+/**
+ * RSS'i olmayan sitelerde haber listesi sayfasından haber linklerini çıkarır.
+ * pattern verilirse yalnızca ona uyan linkler; yoksa aynı alan adında, en az iki tireli, liste sayfası olmayan linkler.
+ */
+export function extractListLinks(html: string, pageUrl: string, pattern = "", limit = 12): string[] {
+  const $ = cheerio.load(html);
+  const host = (() => {
+    try {
+      return new URL(pageUrl).hostname.replace(/^www\./, "");
+    } catch {
+      return "";
+    }
+  })();
+  let regex: RegExp | null = null;
+  if (pattern.trim()) {
+    try {
+      regex = new RegExp(pattern.trim(), "i");
+    } catch {
+      regex = null;
+    }
+  }
+  const seen = new Set<string>();
+  const links: string[] = [];
+  $("a[href]").each((_, el) => {
+    const href = absolutize($(el).attr("href"), pageUrl);
+    if (!href || seen.has(href)) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(href);
+    } catch {
+      return;
+    }
+    if (parsed.hostname.replace(/^www\./, "") !== host) return;
+    if (parsed.href.replace(/\/$/, "") === pageUrl.replace(/\/$/, "")) return;
+    if (/\.(jpe?g|png|gif|webp|pdf|mp4)(\?|$)/i.test(parsed.pathname)) return;
+    if (regex) {
+      if (!regex.test(parsed.href)) return;
+    } else {
+      const slug = parsed.pathname.split("/").filter(Boolean).pop() || "";
+      if (!/^[a-z0-9-]+$/i.test(slug) || (slug.match(/-/g) || []).length < 2) return;
+      if (/kategori|category|etiket|tag|sayfa|page|arama|search/i.test(parsed.pathname)) return;
+    }
+    seen.add(href);
+    links.push(parsed.href);
+  });
+  return links.slice(0, limit);
+}
+
 function absolutize(raw: string | undefined, pageUrl: string) {
   const value = (raw || "").trim();
   if (!value) return "";

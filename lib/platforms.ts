@@ -44,6 +44,7 @@ export const PUBLISH_PLATFORMS: Record<string, { label: string; fields: FieldSpe
 
 export const INFO_PLATFORMS = [
   { id: "rss", label: "RSS / haber akışı" },
+  { id: "html_list", label: "Haber listesi sayfası (RSS yok)" },
   { id: "web", label: "Haber sitesi / link" },
   { id: "instagram", label: "Instagram gönderi linki" },
   { id: "facebook", label: "Facebook gönderi linki" },

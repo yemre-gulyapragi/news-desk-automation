@@ -86,7 +86,7 @@ export const EDITOR_SYSTEM_PROMPT = editorSystemPrompt({
 
 export function buildRewriteUserPrompt(
   workspace: ReturnType<typeof withIdentityDefaults>,
-  input: { title: string; content: string; sourceName: string; sourceUrl: string; sourceDate: string },
+  input: { title: string; content: string; sourceName: string; sourceUrl: string; sourceDate: string; note?: string },
 ) {
   const host = siteHost(workspace.siteUrl || "") || "haber sitesi";
   return `YAYIN KİMLİĞİ
@@ -96,7 +96,7 @@ Kime: ${workspace.audience}
 Ne yazar: ${workspace.contentFocus}
 Asla: ${workspace.bannedTopics}
 Hedef: ${host} haber kartı (başlık + spot + gövde)
-
+${input.note ? `\nNOT: ${input.note}\n` : ""}
 HAM HABER
 Başlık: ${input.title}
 Kaynak: ${input.sourceName}

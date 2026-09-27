@@ -111,6 +111,10 @@ model Source {
   url         String
   handle      String    @default("")
   trust       String    @default("secondary")
+  /** Kalite ve yerellik filtresi atlanır; her yeni haber taslak olur ve onaya düşer (ilçe kaynakları). */
+  passAll     Boolean   @default(false)
+  /** html_list kaynaklar: haber linklerini seçen düzenli ifade (boşsa sezgisel). */
+  linkPattern String    @default("")
   createdAt   DateTime  @default(now())
   rawItems    RawItem[]
 }

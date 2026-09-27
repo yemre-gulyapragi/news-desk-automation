@@ -1,7 +1,16 @@
 import Parser from "rss-parser";
 import type { Source, Workspace } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { extractArticle, extractArticleImage, extractArticleVideo, extractYoutubeUrl, fetchText, formatSourceDate } from "@/lib/extract";
+import {
+  extractArticle,
+  extractArticleImage,
+  extractArticleVideo,
+  extractListLinks,
+  extractPublishedAt,
+  extractYoutubeUrl,
+  fetchText,
+  formatSourceDate,
+} from "@/lib/extract";
 import { extractSocialOrWeb } from "@/lib/social";
 import { pickSourceImage, pickTopicImage } from "@/lib/images";
 import { pickSourceVideo } from "@/lib/video";
@@ -20,9 +29,11 @@ const rssParser = new Parser({
   },
 });
 
-const MAX_NEW_DRAFTS = 16;
+const MAX_NEW_DRAFTS = 30;
 const MAX_FEED_ITEMS = 12;
 const MAX_PER_SOURCE = 3;
+/** passAll (ilçe) kaynakları: bir taramada en fazla bu kadar yeni haber; kalanı sonraki taramada. */
+const MAX_PER_PASSALL_SOURCE = 8;
 
 export type IngestStats = {
   scanned: number;
@@ -128,6 +139,35 @@ async function collectFromSource(source: Source, limit = MAX_FEED_ITEMS): Promis
     return collected;
   }
 
+  if (source.type === "html_list") {
+    // RSS'i olmayan site: liste sayfasındaki haber linkleri tek tek okunur
+    const listHtml = await fetchText(source.url);
+    const links = extractListLinks(listHtml, source.url, source.linkPattern, Math.max(1, limit));
+    if (!links.length) throw new Error("Liste sayfasında haber linki bulunamadı; link deseni ayarla.");
+    const collected: CandidateItem[] = [];
+    for (const url of links) {
+      // Zaten işlenmiş linkleri yeniden indirmeye gerek yok (dedupeKey başlığa bağlı; URL ile ön kontrol)
+      const known = await prisma.rawItem.findFirst({ where: { sourceId: source.id, url }, select: { id: true } });
+      if (known) continue;
+      try {
+        const html = await fetchText(url);
+        const extracted = extractArticle(html, "");
+        if (!extracted.title || extracted.content.length < 80) continue;
+        collected.push({
+          title: extracted.title,
+          content: extracted.content,
+          url,
+          imageUrl: extractArticleImage(html, url),
+          videoUrl: extractArticleVideo(html, url) || extractYoutubeUrl(html, url),
+          publishedAt: extractPublishedAt(html),
+        });
+      } catch {
+        // tek sayfa okunamadıysa diğerlerine devam
+      }
+    }
+    return collected;
+  }
+
   const extracted = await extractSocialOrWeb(source.url || source.handle, source.name);
   return [
     {
@@ -169,7 +209,8 @@ async function processCandidate(workspace: Workspace, source: Source, item: Cand
       publishedAt: item.publishedAt,
       qualityScore,
       dedupeKey,
-      status: qualityScore < thresholdValue(workspace.qualityThreshold) ? "skipped" : "ingested",
+      // passAll kaynaklarında kalite eşiği uygulanmaz: her haber onaya düşer, karar Telegram'da verilir
+      status: !source.passAll && qualityScore < thresholdValue(workspace.qualityThreshold) ? "skipped" : "ingested",
     },
   });
 
@@ -187,6 +228,7 @@ async function processCandidate(workspace: Workspace, source: Source, item: Cand
     sourceName: source.name,
     sourceUrl: item.url,
     publishedAt: item.publishedAt,
+    alwaysLocal: source.passAll,
   });
 
   if (rewritten.skip) {
@@ -283,8 +325,9 @@ export async function runIngest(workspaceId: string): Promise<IngestStats> {
           return scoreB - scoreA;
         });
         let fromThis = 0;
+        const perSource = source.passAll ? MAX_PER_PASSALL_SOURCE : MAX_PER_SOURCE;
         for (const item of ranked) {
-          if (stats.created >= MAX_NEW_DRAFTS || fromThis >= MAX_PER_SOURCE) break;
+          if (stats.created >= MAX_NEW_DRAFTS || fromThis >= perSource) break;
           const made = await processCandidate(workspace, source, item, stats);
           if (made) fromThis += 1;
         }
