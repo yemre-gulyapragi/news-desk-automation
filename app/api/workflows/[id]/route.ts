@@ -26,10 +26,13 @@ type BulletinFields = {
   ttsProvider: string;
   geminiVoiceFemale: string;
   geminiVoiceMale: string;
+  apifyToken: string;
 };
 
 function bulletinFields(workspace: BulletinFields) {
   return {
+    apifyToken: workspace.apifyToken ? "••••••••" : "",
+    hasApifyToken: Boolean(workspace.apifyToken),
     ttsProvider: workspace.ttsProvider === "edge" ? "edge" : "gemini",
     geminiVoiceFemale: workspace.geminiVoiceFemale,
     geminiVoiceMale: workspace.geminiVoiceMale,
@@ -141,6 +144,12 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         : workspace.bulletinAnchorMode,
       anchorEngine: ["kaggle", "did"].includes(String(body.anchorEngine)) ? String(body.anchorEngine) : workspace.anchorEngine,
       ttsProvider: ["gemini", "edge"].includes(String(body.ttsProvider)) ? String(body.ttsProvider) : workspace.ttsProvider,
+      apifyToken:
+        body.apifyToken === "sil"
+          ? ""
+          : body.apifyToken && body.apifyToken !== "••••••••"
+            ? String(body.apifyToken).trim()
+            : workspace.apifyToken,
       geminiVoiceFemale: isGeminiVoice(String(body.geminiVoiceFemale || "")) ? String(body.geminiVoiceFemale) : workspace.geminiVoiceFemale,
       geminiVoiceMale: isGeminiVoice(String(body.geminiVoiceMale || "")) ? String(body.geminiVoiceMale) : workspace.geminiVoiceMale,
       didApiKey:

@@ -419,6 +419,33 @@ export async function handleTelegramUpdate(
     return;
   }
 
+  // Link atılırsa haber yapılır: "övgü <link>" / "eleştiri <link>" / "yorum <link>" yorumlu haber, düz link haber.
+  const linkMatch = startText.match(/https?:\/\/\S+/i);
+  if (linkMatch && update.message?.chat?.id != null) {
+    const chatId = String(update.message.chat.id);
+    if (!workspace.telegramChatId || chatId !== workspace.telegramChatId) {
+      await sendTelegramText(token, chatId, "Bu sohbet yetkili değil.");
+      return;
+    }
+    const lower = startText.toLocaleLowerCase("tr-TR");
+    const stance = /övgü|ovgu|övücü|olumlu/.test(lower)
+      ? "ovucu"
+      : /eleştir|elestir|olumsuz/.test(lower)
+        ? "elestirel"
+        : /yorum|dengeli/.test(lower)
+          ? "dengeli"
+          : "";
+    const url = linkMatch[0].replace(/[)\].,]+$/, "");
+    await sendTelegramText(token, chatId, stance ? `Yorumlu haber hazırlanıyor (${stance === "ovucu" ? "övücü" : stance === "elestirel" ? "eleştirel" : "dengeli"})…` : "Haber hazırlanıyor…");
+    try {
+      const { ingestSingleUrl } = await import("@/lib/ingest");
+      await ingestSingleUrl(workspace.id, url, stance ? { mode: "yorum", stance } : { mode: "haber" });
+    } catch (error) {
+      await sendTelegramText(token, chatId, `Haber yapılamadı: ${error instanceof Error ? error.message : "bilinmeyen hata"}`);
+    }
+    return;
+  }
+
   const query = update.callback_query;
   if (!query?.id || !query.data || query.message?.chat?.id == null) return;
 

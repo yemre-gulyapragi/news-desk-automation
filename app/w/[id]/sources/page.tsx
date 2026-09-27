@@ -16,8 +16,13 @@ type Source = {
   trust: string;
   passAll: boolean;
   linkPattern: string;
+  mode: string;
+  stance: string;
+  lastFetchedAt: string | null;
   stats24h?: { scanned: number; drafted: number; skipped: number };
 };
+
+const STANCE_LABEL: Record<string, string> = { ovucu: "övücü", elestirel: "eleştirel", dengeli: "dengeli" };
 
 const TRUST_LABEL: Record<string, string> = { primary: "birincil", secondary: "ikincil", blocked: "yasaklı" };
 
@@ -31,7 +36,10 @@ export default function SourcesPage() {
   const [trust, setTrust] = useState("primary");
   const [passAll, setPassAll] = useState(false);
   const [linkPattern, setLinkPattern] = useState("");
+  const [mode, setMode] = useState("haber");
+  const [stance, setStance] = useState("dengeli");
   const [error, setError] = useState("");
+  const isAccount = platform === "apify_instagram" || platform === "apify_facebook";
 
   async function load() {
     const response = await fetch(`/api/sources?workspaceId=${id}`, { cache: "no-store" });
@@ -48,7 +56,7 @@ export default function SourcesPage() {
     const response = await fetch("/api/sources", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId: id, platform, name, handle, url, trust, passAll, linkPattern }),
+      body: JSON.stringify({ workspaceId: id, platform, name, handle, url, trust, passAll, linkPattern, mode, stance }),
     });
     const data = await response.json();
     if (!response.ok) {
@@ -101,7 +109,16 @@ export default function SourcesPage() {
           <option value="secondary">İkincil</option>
           <option value="blocked">Yasaklı</option>
         </select>
-        <input className="field" placeholder="Görünen ad" value={name} onChange={(e) => setName(e.target.value)} required />
+        <input className="field" placeholder="Görünen ad (örn. kişinin adı)" value={name} onChange={(e) => setName(e.target.value)} required />
+        {isAccount ? (
+          <input
+            className="field"
+            placeholder={platform === "apify_instagram" ? "Kullanıcı adı, örn. mehmetkuscu" : "Sayfa adı veya profil linki"}
+            value={handle}
+            onChange={(e) => setHandle(e.target.value)}
+            required
+          />
+        ) : (
         <input
           className="field"
           placeholder={
@@ -119,6 +136,23 @@ export default function SourcesPage() {
           onChange={(e) => setUrl(e.target.value)}
           required
         />
+        )}
+        {isAccount ? (
+          <>
+            <select className="field" value={mode} onChange={(e) => setMode(e.target.value)}>
+              <option value="haber">Paylaşımdan düz haber</option>
+              <option value="yorum">Yorumlu haber (siyasi çerçeve)</option>
+            </select>
+            <select className="field" value={stance} disabled={mode !== "yorum"} onChange={(e) => setStance(e.target.value)}>
+              <option value="ovucu">Ton: övücü</option>
+              <option value="elestirel">Ton: eleştirel</option>
+              <option value="dengeli">Ton: dengeli</option>
+            </select>
+            <p className="text-xs text-muted md:col-span-2">
+              Hesap {`4 saatte bir`} Apify ile çekilir (Yapay zeka API sayfasına Apify anahtarı gerekir). Her paylaşım Telegram onayına düşer; yorumlu haberler otomatik yayınlanmaz.
+            </p>
+          </>
+        ) : null}
         {platform === "html_list" ? (
           <input
             className="field md:col-span-2"
@@ -142,9 +176,17 @@ export default function SourcesPage() {
               <p className="font-medium">
                 {source.name}
                 {source.passAll ? <span className="ml-2 text-xs text-accent">· hepsi onaya</span> : null}
+                {source.mode === "yorum" ? (
+                  <span className="ml-2 text-xs text-accent">· yorumlu ({STANCE_LABEL[source.stance] || "dengeli"})</span>
+                ) : null}
               </p>
               <p className="truncate text-sm text-muted">
-                {source.type === "html_list" ? "liste sayfası" : source.platform} · {TRUST_LABEL[source.trust] || source.trust} ·{" "}
+                {source.type === "html_list"
+                  ? "liste sayfası"
+                  : source.type.startsWith("apify_")
+                    ? `${source.platform} hesabı${source.lastFetchedAt ? ` · son çekim ${new Date(source.lastFetchedAt).toLocaleString("tr-TR")}` : ""}`
+                    : source.platform}{" "}
+                · {TRUST_LABEL[source.trust] || source.trust} ·{" "}
                 {source.handle || source.url}
               </p>
               <p className="mt-1 text-xs text-muted">

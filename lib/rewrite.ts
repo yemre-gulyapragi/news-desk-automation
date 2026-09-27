@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import type { Workspace } from "@prisma/client";
 import { formatSourceDate } from "@/lib/extract";
-import { buildRewriteUserPrompt, editorSystemPrompt, siteHost, withIdentityDefaults } from "@/lib/prompt";
+import { buildRewriteUserPrompt, commentarySystemPrompt, editorSystemPrompt, siteHost, withIdentityDefaults } from "@/lib/prompt";
 import { cleanSiteTitle, formatSiteBody } from "@/lib/site-format";
 import { buildHook, composeSocialCaptions, normalizeEventType, type EventType } from "@/lib/social-text";
 import { recordUsage, tokenCost } from "@/lib/usage";
@@ -93,6 +93,9 @@ export async function rewriteItem(input: {
   publishedAt: Date | null;
   /** İlçe kaynakları: Urfa adı geçmese de yerel kabul edilir, atlanmaz. */
   alwaysLocal?: boolean;
+  /** yorum: takip edilen hesabın paylaşımından seçilen tonda yorumlu haber. */
+  mode?: string;
+  stance?: string;
 }): Promise<RewriteResult> {
   const sourceDate = formatSourceDate(input.publishedAt);
 
@@ -115,7 +118,10 @@ export async function rewriteItem(input: {
 
   const identity = withIdentityDefaults(input.workspace);
   const messages = [
-    { role: "system" as const, content: editorSystemPrompt(identity) },
+    {
+      role: "system" as const,
+      content: input.mode === "yorum" ? commentarySystemPrompt(identity, input.stance || "dengeli") : editorSystemPrompt(identity),
+    },
     {
       role: "user" as const,
       content: buildRewriteUserPrompt(identity, {
@@ -213,7 +219,8 @@ export async function rewriteItem(input: {
     summary: parsed.summary,
     body,
     eventType: social.eventType,
-    hook: social.hook,
+    // Yorumlu haber kartta ve paylaşımda haberden ayrılsın.
+    hook: input.mode === "yorum" ? `YORUM | ${social.hook}` : social.hook,
     captionX: social.captions?.captionX || parsed.captionX,
     captionInstagram: social.captions?.captionInstagram || parsed.captionInstagram,
     captionFacebook: social.captions?.captionFacebook || parsed.captionFacebook,

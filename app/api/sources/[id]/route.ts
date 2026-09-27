@@ -13,6 +13,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     trust?: string;
     linkPattern?: string;
     name?: string;
+    mode?: string;
+    stance?: string;
   };
   const linkPattern = typeof body.linkPattern === "string" ? body.linkPattern.trim() : source.linkPattern;
   if (linkPattern) {
@@ -29,6 +31,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       trust: ["primary", "secondary", "blocked"].includes(String(body.trust)) ? String(body.trust) : source.trust,
       linkPattern,
       name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : source.name,
+      mode: body.mode === "yorum" || body.mode === "haber" ? body.mode : source.mode,
+      stance: ["ovucu", "elestirel", "dengeli", ""].includes(String(body.stance ?? "~")) ? String(body.stance) : source.stance,
     },
   });
   return NextResponse.json(updated);

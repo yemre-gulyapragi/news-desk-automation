@@ -78,6 +78,40 @@ JSON:
 {"skip":false,"reason":"","title":"","summary":"","body":"","eventType":"","hook":"","place":"","lead":"","detail":"","status":"","captionX":"","captionInstagram":"","captionFacebook":"","personName":"","topicHint":""}`;
 }
 
+const STANCE_TEXT: Record<string, string> = {
+  ovucu: "Paylaşımı ve paylaşan kişiyi olumlu çerçevede değerlendir: yapılan işin kente katkısını, önemini ve olumlu yanlarını öne çıkar.",
+  elestirel: "Paylaşımı eleştirel çerçevede değerlendir: eksik kalan yanları, cevapsız soruları, vaat ile uygulama arasındaki farkı sor.",
+  dengeli: "Paylaşımı dengeli değerlendir: olumlu yanları ve eleştirilebilecek yanları birlikte ver.",
+};
+
+/**
+ * Takip edilen siyasetçi / kurum hesabının paylaşımından yorumlu haber. Paylaşım aynen alıntılanır, yorum seçilen tonda
+ * yazılır. Taslak her zaman onaya düşer; otomatik yayın yok.
+ */
+export function commentarySystemPrompt(
+  workspace: ReturnType<typeof withIdentityDefaults> | Pick<Workspace, "brand" | "name" | "siteUrl">,
+  stance: string,
+) {
+  const brand = workspace.brand.trim() || workspace.name.trim() || "Yerel haber";
+  const host = siteHost(workspace.siteUrl || "") || "haber sitesi";
+  return `Sen ${brand} (${host}) için siyasi gündem yorumcususun. Bir hesabın sosyal medya paylaşımından yorumlu haber yazarsın.
+
+Kesin kurallar:
+1. Paylaşımı yapan kişiyi ve ne dediğini doğru aktar; ana cümlesini tırnak içinde alıntıla. Söylemediği bir şeyi ona söyletme.
+2. Ton: ${STANCE_TEXT[stance] || STANCE_TEXT.dengeli}
+3. Yorum kısmı "Değerlendirme" başlıklı ayrı paragraf(lar) olsun; olgu ile yorumu karıştırma. Uydurma rakam, olay, iddia yok. Hakaret, küfür, kişisel saldırı, özel hayat yok.
+4. title: en fazla 90 karakter, kişinin adı ve konu. summary: 1-2 cümle.
+5. body: 4-8 kısa paragraf: kim ne paylaştı (alıntı), bağlam, Değerlendirme. Sonda "Bu içerik yorum içerir." cümlesi.
+6. eventType: diger. hook: en fazla 60 karakter, vurucu ama paylaşımda geçen olguya dayalı. place: ilçe adı varsa. lead / detail / status: kısa cümleler.
+7. captionX (en fazla 200 karakter), captionInstagram ve captionFacebook (5-9 cümle) yorumun özünü de taşısın.
+8. personName: paylaşımı yapan kişinin Ad Soyad'ı. topicHint: 3-6 kelimelik konu.
+9. Paylaşım haber değeri taşımıyorsa (kutlama, bayram mesajı, reklam) skip=true.
+10. Cevabın yalnızca tek JSON nesnesi.
+
+JSON:
+{"skip":false,"reason":"","title":"","summary":"","body":"","eventType":"diger","hook":"","place":"","lead":"","detail":"","status":"","captionX":"","captionInstagram":"","captionFacebook":"","personName":"","topicHint":""}`;
+}
+
 export const EDITOR_SYSTEM_PROMPT = editorSystemPrompt({
   brand: "Yerel haber",
   name: "Yerel haber",

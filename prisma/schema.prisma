@@ -37,6 +37,7 @@ model Workspace {
   kaggleJobToken          String  @default("")
   anchorEngine            String  @default("kaggle")
   didApiKey               String  @default("")
+  apifyToken              String  @default("")
   ttsProvider             String  @default("gemini")
   geminiVoiceFemale       String  @default("Kore")
   geminiVoiceMale         String  @default("Charon")
@@ -115,6 +116,12 @@ model Source {
   passAll     Boolean   @default(false)
   /** html_list kaynaklar: haber linklerini seçen düzenli ifade (boşsa sezgisel). */
   linkPattern String    @default("")
+  /** haber: düz haber; yorum: paylaşım alıntılanır, stance tonunda siyasi yorum yazılır (onay zorunlu). */
+  mode        String    @default("haber")
+  /** yorum modunda ton: ovucu | elestirel | dengeli */
+  stance      String    @default("")
+  /** Apify kaynakları ücretli; en son ne zaman çekildi (aralık kontrolü). */
+  lastFetchedAt DateTime?
   createdAt   DateTime  @default(now())
   rawItems    RawItem[]
 }

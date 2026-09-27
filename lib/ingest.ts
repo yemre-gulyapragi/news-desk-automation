@@ -11,6 +11,7 @@ import {
   fetchText,
   formatSourceDate,
 } from "@/lib/extract";
+import { fetchAccountPosts, fetchSinglePost } from "@/lib/apify";
 import { extractSocialOrWeb } from "@/lib/social";
 import { pickSourceImage, pickTopicImage } from "@/lib/images";
 import { pickSourceVideo } from "@/lib/video";
@@ -34,6 +35,8 @@ const MAX_FEED_ITEMS = 12;
 const MAX_PER_SOURCE = 3;
 /** passAll (ilçe) kaynakları: bir taramada en fazla bu kadar yeni haber; kalanı sonraki taramada. */
 const MAX_PER_PASSALL_SOURCE = 8;
+/** Apify (Instagram / Facebook hesabı) kaynakları bu kadar saatte bir çekilir; ücretsiz kredi aylık sınırlı. */
+const APIFY_INTERVAL_HOURS = Number(process.env.APIFY_INTERVAL_HOURS || 4);
 
 export type IngestStats = {
   scanned: number;
@@ -101,7 +104,25 @@ type CandidateItem = {
   videoUrl?: string;
 };
 
-async function collectFromSource(source: Source, limit = MAX_FEED_ITEMS): Promise<CandidateItem[]> {
+async function collectFromSource(source: Source, limit = MAX_FEED_ITEMS, workspace?: Workspace): Promise<CandidateItem[]> {
+  if (source.type === "apify_instagram" || source.type === "apify_facebook") {
+    // Ücretli kaynak: hesap başına en fazla APIFY_INTERVAL_HOURS'ta bir, az sayıda gönderi.
+    const token = (workspace?.apifyToken || "").trim();
+    if (!token) throw new Error("Apify anahtarı yok (Yapay zeka API sayfası).");
+    const due = !source.lastFetchedAt || Date.now() - source.lastFetchedAt.getTime() >= APIFY_INTERVAL_HOURS * 3600_000;
+    if (!due) return [];
+    await prisma.source.update({ where: { id: source.id }, data: { lastFetchedAt: new Date() } });
+    const posts = await fetchAccountPosts({
+      token,
+      platform: source.type === "apify_instagram" ? "instagram" : "facebook",
+      handle: source.handle || source.url,
+      author: source.name.replace(/\s*\((Instagram|Facebook)\)$/i, ""),
+      limit: 4,
+      newerThanDays: 2,
+    });
+    return posts;
+  }
+
   if (source.type === "rss") {
     const feed = await rssParser.parseURL(source.url);
     const items = (feed.items || []).slice(0, Math.max(1, limit));
@@ -179,8 +200,16 @@ async function collectFromSource(source: Source, limit = MAX_FEED_ITEMS): Promis
   ];
 }
 
-async function processCandidate(workspace: Workspace, source: Source, item: CandidateItem, stats: IngestStats) {
+async function processCandidate(
+  workspace: Workspace,
+  source: Source,
+  item: CandidateItem,
+  stats: IngestStats,
+  override?: { mode?: string; stance?: string },
+) {
   stats.scanned += 1;
+  const mode = override?.mode || source.mode || "haber";
+  const stance = override?.stance || source.stance || "dengeli";
   if (isJunkFeedTitle(item.title) || !item.title.trim()) {
     stats.skippedLowQuality += 1;
     return false;
@@ -210,7 +239,10 @@ async function processCandidate(workspace: Workspace, source: Source, item: Cand
       qualityScore,
       dedupeKey,
       // passAll kaynaklarında kalite eşiği uygulanmaz: her haber onaya düşer, karar Telegram'da verilir
-      status: !source.passAll && qualityScore < thresholdValue(workspace.qualityThreshold) ? "skipped" : "ingested",
+      status:
+        !source.passAll && mode !== "yorum" && !override && qualityScore < thresholdValue(workspace.qualityThreshold)
+          ? "skipped"
+          : "ingested",
     },
   });
 
@@ -228,7 +260,10 @@ async function processCandidate(workspace: Workspace, source: Source, item: Cand
     sourceName: source.name,
     sourceUrl: item.url,
     publishedAt: item.publishedAt,
-    alwaysLocal: source.passAll,
+    // Elle atılan link (override) ve yorum kaynakları: "Urfa geçmiyor" diye atlanmaz.
+    alwaysLocal: source.passAll || mode === "yorum" || Boolean(override),
+    mode,
+    stance,
   });
 
   if (rewritten.skip) {
@@ -318,7 +353,7 @@ export async function runIngest(workspaceId: string): Promise<IngestStats> {
     for (const source of sources) {
       if (stats.created >= MAX_NEW_DRAFTS) break;
       try {
-        const items = await collectFromSource(source, MAX_FEED_ITEMS);
+        const items = await collectFromSource(source, MAX_FEED_ITEMS, workspace);
         const ranked = [...items].sort((a, b) => {
           const scoreA = scoreItem({ workspace, source, title: a.title, content: a.content, publishedAt: a.publishedAt });
           const scoreB = scoreItem({ workspace, source, title: b.title, content: b.content, publishedAt: b.publishedAt });
@@ -341,7 +376,7 @@ export async function runIngest(workspaceId: string): Promise<IngestStats> {
   return stats;
 }
 
-export async function ingestSingleUrl(workspaceId: string, rawUrl: string) {
+export async function ingestSingleUrl(workspaceId: string, rawUrl: string, opts?: { mode?: string; stance?: string }) {
   const workspace = await requireWorkspace(workspaceId);
   const url = rawUrl.trim();
   if (!/^https?:\/\//i.test(url)) {
@@ -360,7 +395,18 @@ export async function ingestSingleUrl(workspaceId: string, rawUrl: string) {
       },
     });
   }
-  const extracted = await extractSocialOrWeb(url, source.name);
+  let item: CandidateItem;
+  try {
+    const extracted = await extractSocialOrWeb(url, source.name);
+    item = { ...extracted, publishedAt: new Date() };
+  } catch (error) {
+    // Instagram / Facebook giriş duvarı: Apify anahtarı varsa gönderiyi oradan al.
+    const token = workspace.apifyToken.trim();
+    if (!token || !/instagram\.com|facebook\.com|fb\.watch/i.test(url)) throw error;
+    const post = await fetchSinglePost(token, url);
+    if (!post) throw error;
+    item = { ...post, publishedAt: post.publishedAt || new Date() };
+  }
   const stats: IngestStats = {
     scanned: 0,
     created: 0,
@@ -369,7 +415,7 @@ export async function ingestSingleUrl(workspaceId: string, rawUrl: string) {
     skippedRewrite: 0,
     errors: [],
   };
-  await processCandidate(workspace, source, { ...extracted, publishedAt: new Date() }, stats);
+  await processCandidate(workspace, source, item, stats, opts);
   await saveIngestSummary(workspaceId, stats);
   if (stats.created === 0) {
     if (stats.skippedDuplicate) throw new Error("Bu haber zaten kuyrukta veya sitede işlendi.");

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { profileUrl } from "@/lib/apify";
 import { isSocialProfileUrl } from "@/lib/social-url";
 import { requireWorkspace } from "@/lib/workspace";
 
@@ -37,6 +38,33 @@ export async function POST(request: Request) {
   const workspace = await requireWorkspace(String(body.workspaceId || ""));
   const platform = String(body.platform || body.type || "rss");
   const handle = String(body.handle || "").trim();
+  const mode = body.mode === "yorum" ? "yorum" : "haber";
+  const stance = ["ovucu", "elestirel", "dengeli"].includes(String(body.stance)) ? String(body.stance) : "";
+
+  // Instagram / Facebook hesabı (Apify ile takip). Kaynak adı "Ad (Instagram)": site bu ekle ana sayfada gösterir.
+  if (platform === "apify_instagram" || platform === "apify_facebook") {
+    const social = platform === "apify_instagram" ? "instagram" : "facebook";
+    const raw = handle || String(body.url || "").trim();
+    if (!raw) return NextResponse.json({ error: "Kullanıcı adı veya profil linki gerekli" }, { status: 400 });
+    const label = social === "instagram" ? "Instagram" : "Facebook";
+    const baseName = String(body.name || raw.replace(/^@/, "")).trim().replace(/\s*\((Instagram|Facebook)\)$/i, "");
+    const source = await prisma.source.create({
+      data: {
+        workspaceId: workspace.id,
+        type: platform,
+        platform: social,
+        name: `${baseName} (${label})`,
+        url: profileUrl(social, raw),
+        handle: raw.replace(/^@/, ""),
+        trust: String(body.trust || "primary"),
+        passAll: true,
+        mode,
+        stance: mode === "yorum" ? stance || "dengeli" : "",
+      },
+    });
+    return NextResponse.json(source);
+  }
+
   const url = String(body.url || "").trim() || (handle ? `https://${platform}.com/${handle.replace(/^@/, "")}` : "");
   if (["instagram", "facebook", "x"].includes(platform) && isSocialProfileUrl(url)) {
     return NextResponse.json(

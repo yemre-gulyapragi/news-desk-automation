@@ -105,6 +105,8 @@ export default function AiPage() {
   const [anchorEngine, setAnchorEngine] = useState("kaggle");
   const [didApiKey, setDidApiKey] = useState("");
   const [hasDidApiKey, setHasDidApiKey] = useState(false);
+  const [apifyToken, setApifyToken] = useState("");
+  const [hasApifyToken, setHasApifyToken] = useState(false);
   const [ttsProvider, setTtsProvider] = useState("gemini");
   const [geminiVoiceFemale, setGeminiVoiceFemale] = useState("Kore");
   const [geminiVoiceMale, setGeminiVoiceMale] = useState("Charon");
@@ -151,6 +153,8 @@ export default function AiPage() {
     setAnchorEngine(identity.anchorEngine === "did" ? "did" : "kaggle");
     setDidApiKey(identity.didApiKey || "");
     setHasDidApiKey(Boolean(identity.hasDidApiKey));
+    setApifyToken(identity.apifyToken || "");
+    setHasApifyToken(Boolean(identity.hasApifyToken));
     setTtsProvider(identity.ttsProvider === "edge" ? "edge" : "gemini");
     setGeminiVoiceFemale(identity.geminiVoiceFemale || "Kore");
     setGeminiVoiceMale(identity.geminiVoiceMale || "Charon");
@@ -193,9 +197,14 @@ export default function AiPage() {
         ttsProvider,
         geminiVoiceFemale,
         geminiVoiceMale,
+        apifyToken,
       }),
     });
     const saved = await response.json();
+    if (typeof saved.hasApifyToken === "boolean") {
+      setHasApifyToken(saved.hasApifyToken);
+      setApifyToken(saved.apifyToken || "");
+    }
     if (typeof saved.hasDidApiKey === "boolean") {
       setHasDidApiKey(saved.hasDidApiKey);
       setDidApiKey(saved.didApiKey || "");
@@ -425,6 +434,26 @@ export default function AiPage() {
               ? `Token doğru. Telegram’da @${telegramUsername} bota /start yaz, sohbet bağlansın.`
               : "1) Telegram’da @BotFather → /newbot  2) Token’ı kaydet  3) Bota /start yaz. Taslaklar Onayla / Reddet diye gelir."}
         </p>
+        <p className="text-xs text-muted">
+          Telegram’a link at: haber yapılır. Başına “övgü”, “eleştiri” veya “yorum” yazarsan o tonda yorumlu haber olur; hepsi onaya düşer.
+        </p>
+        <label className="grid gap-1 text-sm">
+          Apify API anahtarı (Instagram / Facebook hesap takibi; apify.com → Settings → API &amp; Integrations)
+          <div className="flex gap-2">
+            <input
+              className="field flex-1"
+              value={apifyToken}
+              onChange={(e) => setApifyToken(e.target.value)}
+              placeholder={hasApifyToken ? "tanımlı" : "apify_api_..."}
+              autoComplete="off"
+            />
+            {hasApifyToken ? (
+              <button className="btn-danger btn" type="button" onClick={() => setApifyToken("sil")}>
+                Sil
+              </button>
+            ) : null}
+          </div>
+        </label>
         <button className="btn-accent btn" type="button" onClick={saveIdentity}>
           Site ve Telegram kaydet
         </button>
