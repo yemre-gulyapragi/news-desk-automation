@@ -10,8 +10,9 @@ import {
   type SegmentKind,
 } from "@/lib/bulletin/script";
 import { probe, requireFfmpeg, resolveBinary, run } from "@/lib/video";
+import { geminiModelInUse, synthesizeGemini, type GeminiTtsConfig } from "@/lib/bulletin/gemini-tts";
 
-export type TtsProvider = "edge" | "piper";
+export type TtsProvider = "gemini" | "edge" | "piper";
 
 export type WordTiming = {
   word: string;
@@ -266,6 +267,49 @@ async function concatAudio(files: string[], gaps: number[], output: string) {
   );
 }
 
+const SAMPLE_TEXT: Record<AnchorRole, string> = {
+  female:
+    "İyi akşamlar, günün öne çıkan haberleriyle karşınızdayız. Şanlıurfa'da bugün hava sıcaklığı mevsim normallerinin üzerinde seyretti.",
+  male:
+    "İyi akşamlar, günün öne çıkan haberleriyle karşınızdayız. Karaköprü'de yeni kavşak düzenlemesi bu sabah trafiğe açıldı.",
+};
+
+/** Panelde "Örnek dinle": iki cümlelik deneme sesi (wav/mp3 dosyası ve mime türü). */
+export async function synthesizeSample(input: {
+  provider: TtsProvider;
+  role: AnchorRole;
+  gemini?: GeminiTtsConfig | null;
+  text?: string;
+}): Promise<{ buffer: Buffer; mime: string; label: string }> {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "bulten-sample-"));
+  const text = (input.text || SAMPLE_TEXT[input.role]).trim().slice(0, 400);
+  try {
+    if (input.provider === "gemini") {
+      if (!input.gemini?.apiKey) throw new Error("Gemini API anahtarı yok (Yapay zeka API → sağlayıcı).");
+      const out = await synthesizeGemini(input.gemini, input.role, text, tmp, "ornek");
+      return { buffer: await readFile(out.file), mime: "audio/wav", label: `${out.voice} · ${out.model}` };
+    }
+    if (input.provider === "edge") {
+      const python = await findPython();
+      const cli = await findEdgeCli();
+      const voice = EDGE_VOICES[input.role];
+      const out = python
+        ? await synthesizeEdgePython(python, voice, text, tmp, "ornek")
+        : cli
+          ? await synthesizeEdgeCli(cli, voice, text, tmp, "ornek")
+          : null;
+      if (!out) throw new Error("edge-tts kurulu değil.");
+      return { buffer: await readFile(out.file), mime: "audio/mpeg", label: voice };
+    }
+    const piper = await findPiper();
+    if (!piper) throw new Error("Piper kurulu değil.");
+    const out = await synthesizePiper(piper, text, tmp, "ornek");
+    return { buffer: await readFile(out.file), mime: "audio/wav", label: PIPER_DEFAULT_VOICE };
+  } finally {
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export async function ttsAvailability() {
   const [python, cli, piper] = await Promise.all([findPython(), findEdgeCli(), findPiper()]);
   return {
@@ -317,12 +361,14 @@ async function buildAnchorAudio(bulletinId: string, segments: ScriptSegment[], p
 
 /**
  * Segmentleri kendi spikerinin sesiyle tek tek seslendirir, aralarına kısa boşluk koyup birleştirir.
- * Sıra: Edge (python modülü, kelime zamanlı) → Edge CLI (cümle bazlı) → Piper (tek ses).
+ * Sıra: Gemini (ayarlıysa ve anahtar varsa) → Edge (python modülü, kelime zamanlı) → Edge CLI → Piper (tek ses).
+ * Bir sağlayıcı herhangi bir parçada başarısız olursa bülten baştan sıradaki sağlayıcıyla okunur (tek ses tutarlılığı).
  */
 export async function synthesizeBulletin(input: {
   bulletinId: string;
   segments: ScriptSegment[];
   prefer?: TtsProvider;
+  gemini?: GeminiTtsConfig | null;
 }): Promise<TtsResult> {
   await mkdir(UPLOAD_DIR, { recursive: true });
   const tmp = await mkdtemp(path.join(os.tmpdir(), "bulten-tts-"));
@@ -337,10 +383,22 @@ export async function synthesizeBulletin(input: {
       voice: string;
       fn: (text: string, role: AnchorRole, name: string) => Promise<{ file: string; words: RawWord[] }>;
     };
-    const edgeLabel = ANCHOR_ROLES.filter((role) => input.segments.some((segment) => segment.role === role))
-      .map((role) => EDGE_VOICES[role])
-      .join(" + ");
+    const activeRoles = ANCHOR_ROLES.filter((role) => input.segments.some((segment) => segment.role === role));
+    const edgeLabel = activeRoles.map((role) => EDGE_VOICES[role]).join(" + ");
     const engines: Engine[] = [];
+    if (input.prefer === "gemini" && input.gemini?.apiKey) {
+      const gemini = input.gemini;
+      engines.push({
+        provider: "gemini",
+        voice: activeRoles.map((role) => gemini.voices[role]).join(" + "),
+        fn: async (text, role, name) => {
+          const out = await synthesizeGemini(gemini, role, text, tmp, name);
+          return { file: out.file, words: [] as RawWord[] };
+        },
+      });
+    } else if (input.prefer === "gemini") {
+      warnings.push("Gemini ses seçili ama Gemini API anahtarı yok (Yapay zeka API → sağlayıcı); Edge kullanıldı.");
+    }
     if (python) {
       engines.push({
         provider: "edge",
@@ -417,7 +475,7 @@ export async function synthesizeBulletin(input: {
         }
         return {
           provider: engine.provider,
-          voice: engine.voice,
+          voice: engine.provider === "gemini" ? `${engine.voice} · ${geminiModelInUse() || "gemini"}` : engine.voice,
           audioPath: `/uploads/${filename}`,
           duration: Number.isFinite(final.duration) && final.duration > 0 ? final.duration : offset,
           words,

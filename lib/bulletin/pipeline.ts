@@ -13,6 +13,7 @@ import {
 } from "@/lib/bulletin/avatar";
 import { pollDidJobs, submitDidJobs } from "@/lib/bulletin/avatar/did";
 import { composeBulletinVideo } from "@/lib/bulletin/compose";
+import { geminiConfigOf } from "@/lib/bulletin/gemini-tts";
 import { bulletinCaption, bulletinScriptOf, publishBulletin } from "@/lib/bulletin/publish";
 import {
   ANCHOR_ROLES,
@@ -266,7 +267,12 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
     const step = "ses";
     try {
       const script = bulletinScriptOf(bulletin);
-      const tts = await synthesizeBulletin({ bulletinId: bulletin.id, segments: scriptSegments(script) });
+      const tts = await synthesizeBulletin({
+        bulletinId: bulletin.id,
+        segments: scriptSegments(script),
+        prefer: workspace.ttsProvider === "gemini" ? "gemini" : undefined,
+        gemini: workspace.ttsProvider === "gemini" ? await geminiConfigOf(workspace) : null,
+      });
       for (const warning of tts.warnings) await appendLog(bulletin.id, step, "warn", warning);
       await appendLog(bulletin.id, step, "info", `Ses hazır: ${tts.provider} · ${tts.voice} · ${tts.duration.toFixed(1)} sn.`);
       const target = workspace.bulletinDurationSec || 45;

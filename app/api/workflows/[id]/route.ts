@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { newJobToken } from "@/lib/bulletin/avatar/kaggle";
+import { isGeminiVoice } from "@/lib/bulletin/gemini-tts";
 import { prisma } from "@/lib/db";
 import { withIdentityDefaults } from "@/lib/prompt";
 import { probeSiteEndpoint } from "@/lib/site-publish";
@@ -22,10 +23,16 @@ type BulletinFields = {
   kaggleJobToken: string;
   anchorEngine: string;
   didApiKey: string;
+  ttsProvider: string;
+  geminiVoiceFemale: string;
+  geminiVoiceMale: string;
 };
 
 function bulletinFields(workspace: BulletinFields) {
   return {
+    ttsProvider: workspace.ttsProvider === "edge" ? "edge" : "gemini",
+    geminiVoiceFemale: workspace.geminiVoiceFemale,
+    geminiVoiceMale: workspace.geminiVoiceMale,
     bulletinEnabled: workspace.bulletinEnabled,
     bulletinTime: workspace.bulletinTime,
     bulletinPrepareMinutes: workspace.bulletinPrepareMinutes,
@@ -133,6 +140,9 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         ? String(body.bulletinAnchorMode)
         : workspace.bulletinAnchorMode,
       anchorEngine: ["kaggle", "did"].includes(String(body.anchorEngine)) ? String(body.anchorEngine) : workspace.anchorEngine,
+      ttsProvider: ["gemini", "edge"].includes(String(body.ttsProvider)) ? String(body.ttsProvider) : workspace.ttsProvider,
+      geminiVoiceFemale: isGeminiVoice(String(body.geminiVoiceFemale || "")) ? String(body.geminiVoiceFemale) : workspace.geminiVoiceFemale,
+      geminiVoiceMale: isGeminiVoice(String(body.geminiVoiceMale || "")) ? String(body.geminiVoiceMale) : workspace.geminiVoiceMale,
       didApiKey:
         body.didApiKey === "sil"
           ? ""

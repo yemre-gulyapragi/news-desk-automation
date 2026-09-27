@@ -37,6 +37,9 @@ model Workspace {
   kaggleJobToken          String  @default("")
   anchorEngine            String  @default("kaggle")
   didApiKey               String  @default("")
+  ttsProvider             String  @default("gemini")
+  geminiVoiceFemale       String  @default("Kore")
+  geminiVoiceMale         String  @default("Charon")
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 

@@ -27,6 +27,40 @@ type Usage = {
   createdAt: string;
 };
 
+/** Gemini hazır sesleri; not, Google’ın karakter tanımı. Türkçeyi hepsi okur. */
+const GEMINI_VOICE_OPTIONS: { id: string; note: string }[] = [
+  { id: "Kore", note: "kararlı (kadın)" },
+  { id: "Aoede", note: "rahat (kadın)" },
+  { id: "Leda", note: "genç (kadın)" },
+  { id: "Zephyr", note: "parlak (kadın)" },
+  { id: "Autonoe", note: "parlak (kadın)" },
+  { id: "Callirrhoe", note: "sakin (kadın)" },
+  { id: "Despina", note: "yumuşak (kadın)" },
+  { id: "Erinome", note: "net (kadın)" },
+  { id: "Laomedeia", note: "canlı (kadın)" },
+  { id: "Achernar", note: "yumuşak (kadın)" },
+  { id: "Gacrux", note: "olgun (kadın)" },
+  { id: "Pulcherrima", note: "atılgan (kadın)" },
+  { id: "Vindemiatrix", note: "nazik (kadın)" },
+  { id: "Sulafat", note: "sıcak (kadın)" },
+  { id: "Sadachbia", note: "canlı (kadın)" },
+  { id: "Charon", note: "bilgilendirici (erkek)" },
+  { id: "Puck", note: "enerjik (erkek)" },
+  { id: "Fenrir", note: "heyecanlı (erkek)" },
+  { id: "Orus", note: "kararlı (erkek)" },
+  { id: "Enceladus", note: "nefesli (erkek)" },
+  { id: "Iapetus", note: "net (erkek)" },
+  { id: "Umbriel", note: "sakin (erkek)" },
+  { id: "Algieba", note: "pürüzsüz (erkek)" },
+  { id: "Algenib", note: "kalın (erkek)" },
+  { id: "Rasalgethi", note: "bilgilendirici (erkek)" },
+  { id: "Alnilam", note: "kararlı (erkek)" },
+  { id: "Schedar", note: "dengeli (erkek)" },
+  { id: "Achird", note: "samimi (erkek)" },
+  { id: "Zubenelgenubi", note: "gündelik (erkek)" },
+  { id: "Sadaltager", note: "bilgili (erkek)" },
+];
+
 function money(value: number) {
   return `$${value.toFixed(4)}`;
 }
@@ -71,6 +105,12 @@ export default function AiPage() {
   const [anchorEngine, setAnchorEngine] = useState("kaggle");
   const [didApiKey, setDidApiKey] = useState("");
   const [hasDidApiKey, setHasDidApiKey] = useState(false);
+  const [ttsProvider, setTtsProvider] = useState("gemini");
+  const [geminiVoiceFemale, setGeminiVoiceFemale] = useState("Kore");
+  const [geminiVoiceMale, setGeminiVoiceMale] = useState("Charon");
+  const [sampleBusy, setSampleBusy] = useState("");
+  const [sampleUrl, setSampleUrl] = useState("");
+  const [sampleLabel, setSampleLabel] = useState("");
 
   async function load() {
     const [aiResponse, identityResponse, settingsResponse] = await Promise.all([
@@ -111,6 +151,9 @@ export default function AiPage() {
     setAnchorEngine(identity.anchorEngine === "did" ? "did" : "kaggle");
     setDidApiKey(identity.didApiKey || "");
     setHasDidApiKey(Boolean(identity.hasDidApiKey));
+    setTtsProvider(identity.ttsProvider === "edge" ? "edge" : "gemini");
+    setGeminiVoiceFemale(identity.geminiVoiceFemale || "Kore");
+    setGeminiVoiceMale(identity.geminiVoiceMale || "Charon");
     const settings = await settingsResponse.json();
     setIngestIntervalMin(settings.ingestIntervalMin || 60);
   }
@@ -147,6 +190,9 @@ export default function AiPage() {
         bulletinAnchorMode,
         anchorEngine,
         didApiKey,
+        ttsProvider,
+        geminiVoiceFemale,
+        geminiVoiceMale,
       }),
     });
     const saved = await response.json();
@@ -168,6 +214,34 @@ export default function AiPage() {
     else if (saved.telegramUsername) setMessage(`Kaydedildi. Telegram’da @${saved.telegramUsername} bota /start yaz.`);
     else if (telegramBotToken) setMessage("Kaydedildi. Şimdi bota Telegram’dan /start yaz.");
     else setMessage("Kaydedildi. Onaylanan haberler site ve bağlı sosyal hesaplara gider.");
+  }
+
+  async function playSample(role: "female" | "male") {
+    setSampleBusy(role);
+    setMessage("");
+    try {
+      const response = await fetch("/api/bulletins/voice-sample", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: id,
+          role,
+          provider: ttsProvider,
+          voice: role === "female" ? geminiVoiceFemale : geminiVoiceMale,
+        }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        setMessage(data.error || "Örnek üretilemedi");
+        return;
+      }
+      const blob = await response.blob();
+      if (sampleUrl) URL.revokeObjectURL(sampleUrl);
+      setSampleUrl(URL.createObjectURL(blob));
+      setSampleLabel(`${role === "female" ? "Kadın" : "Erkek"}: ${decodeURIComponent(response.headers.get("X-Voice-Label") || "")}`);
+    } finally {
+      setSampleBusy("");
+    }
   }
 
   async function kaggleToken(action: "yeni" | "sil") {
@@ -433,6 +507,68 @@ export default function AiPage() {
             </select>
           </label>
         </div>
+        <div className="rounded-xl border border-line p-3">
+          <p className="text-sm font-medium">Spiker sesi</p>
+          <p className="mt-1 text-xs text-muted">
+            Gemini: doğal TV spikeri tonu; panelde kayıtlı Gemini API anahtarını kullanır, Gemini yanıt vermezse Edge’e düşer.
+            Edge: Microsoft’un Emel ve Ahmet sesleri. Sesi değiştirdikten sonra kaydet.
+          </p>
+          <div className="mt-2 grid gap-3 md:grid-cols-3">
+            <label className="grid gap-1 text-sm">
+              Ses üreticisi
+              <select className="field" value={ttsProvider} onChange={(e) => setTtsProvider(e.target.value)}>
+                <option value="gemini">Gemini TTS (doğal, önerilen)</option>
+                <option value="edge">Edge TTS (Emel / Ahmet)</option>
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm">
+              Kadın spiker sesi
+              <div className="flex gap-2">
+                <select
+                  className="field flex-1"
+                  value={geminiVoiceFemale}
+                  disabled={ttsProvider !== "gemini"}
+                  onChange={(e) => setGeminiVoiceFemale(e.target.value)}
+                >
+                  {GEMINI_VOICE_OPTIONS.map((voice) => (
+                    <option key={voice.id} value={voice.id}>
+                      {voice.id} — {voice.note}
+                    </option>
+                  ))}
+                </select>
+                <button className="btn" type="button" disabled={Boolean(sampleBusy)} onClick={() => playSample("female")}>
+                  {sampleBusy === "female" ? "…" : "Dinle"}
+                </button>
+              </div>
+            </label>
+            <label className="grid gap-1 text-sm">
+              Erkek spiker sesi
+              <div className="flex gap-2">
+                <select
+                  className="field flex-1"
+                  value={geminiVoiceMale}
+                  disabled={ttsProvider !== "gemini"}
+                  onChange={(e) => setGeminiVoiceMale(e.target.value)}
+                >
+                  {GEMINI_VOICE_OPTIONS.map((voice) => (
+                    <option key={voice.id} value={voice.id}>
+                      {voice.id} — {voice.note}
+                    </option>
+                  ))}
+                </select>
+                <button className="btn" type="button" disabled={Boolean(sampleBusy)} onClick={() => playSample("male")}>
+                  {sampleBusy === "male" ? "…" : "Dinle"}
+                </button>
+              </div>
+            </label>
+          </div>
+          {sampleUrl ? (
+            <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted">
+              <audio controls autoPlay src={sampleUrl} className="h-8" />
+              <span>{sampleLabel}</span>
+            </div>
+          ) : null}
+        </div>
         <div className="grid gap-3 md:grid-cols-2">
           <label className="grid gap-1 text-sm">
             Spikerleri konuşturan motor
@@ -489,8 +625,7 @@ export default function AiPage() {
           </div>
         </div>
         <p className="text-xs text-muted">
-          Sesler: kadın spiker Edge tr-TR-EmelNeural, erkek spiker tr-TR-AhmetNeural (+%10 hız; Edge yoksa Piper tek ses).
-          Spiker videosu yayına {bulletinFallbackMinutes} dk kala gelmezse spiker yerine haber görüntüsü kullanılır.
+          Ses sırası: seçilen üretici → Edge (Emel / Ahmet) → Piper tek ses. Spiker videosu yayına {bulletinFallbackMinutes} dk kala gelmezse spiker yerine haber görüntüsü kullanılır.
           Spiker fotoğrafları Bülten sayfasındaki Spikerler kartından yüklenir. D-ID seçiliyse Kaggle anahtarı gerekmez.
         </p>
         <button className="btn-accent btn" type="button" onClick={saveIdentity}>
