@@ -127,18 +127,29 @@ export async function claimJob(workspace: Workspace, id: string, note = "") {
   return { ok: true as const };
 }
 
-/** role verilirse yalnızca o spiker başarısız sayılır; verilmezse genel hata olarak loglanır (süre dolana kadar beklenir). */
+/**
+ * role verilirse o spikerin denemesi başarısız sayılır. Yedeğe geçiş saatine vakit varsa rol beklemede kalır
+ * (not defteri yeniden çalışınca aynı işi alır); vakit yoksa başarısız işaretlenir ve montaj spikersiz sürer.
+ * role verilmezse genel hata olarak loglanır.
+ */
 export async function reportJobError(workspace: Workspace, id: string, message: string, role: AnchorRole | null) {
   const bulletin = await jobOf(workspace, id);
   if (!bulletin) return { ok: false as const, error: "İş bulunamadı" };
   const text = message.trim().slice(0, 600) || "Kaggle hata bildirdi";
   await prisma.bulletin.update({ where: { id }, data: { avatarJobError: text } });
   await log(id, "error", `Kaggle hata${role ? ` (${role})` : ""}: ${text}`);
-  if (role) {
-    await updateAnchorVideo(id, role, { status: "failed", error: text });
-    await continueIfSettled(id);
+  if (!role) return { ok: true as const };
+  const { fallbackDue, fallbackMinute } = await import("@/lib/bulletin/pipeline");
+  if (!fallbackDue(workspace, bulletin.date)) {
+    const minute = fallbackMinute(workspace, bulletin.date);
+    const clock = `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+    await updateAnchorVideo(id, role, { status: "pending", error: text, claimedAt: undefined });
+    await log(id, "warn", `${role === "female" ? "Kadın" : "Erkek"} spiker beklemede kalıyor; Kaggle ${clock}'a kadar yeniden deneyebilir.`);
+    return { ok: true as const, retry: true };
   }
-  return { ok: true as const };
+  await updateAnchorVideo(id, role, { status: "failed", error: text });
+  await continueIfSettled(id);
+  return { ok: true as const, retry: false };
 }
 
 /**
