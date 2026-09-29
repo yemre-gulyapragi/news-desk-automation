@@ -43,10 +43,16 @@ kamera sesini D-ID Talks API'ye kendisi gönderir.
 - Accelerator: **GPU T4 x2** (Kaggle tek T4 sunmaz; SadTalker birini kullanır). Internet: **On** (telefon doğrulaması
   gerekir). Persistence: gerekmez. Environment: "Pin to original environment".
 - Add-ons → Secrets: `PANEL_URL` (`https://panel.example.com`), `JOB_TOKEN` (panelden kopyalanan anahtar). İkisinin
-  yanındaki kutu işaretli olmalı.
-- Schedule: günlük, **14:20 UTC** (= 17:20 İstanbul). Kurulum ~4 dk, not defteri 25 dk boyunca iş bekler; 30 sn kamera
-  sesi için T4'te üretim ~22 dk (kare çizimi ~17 dk + birleştirme ~4,5 dk). Video ~17:50'de panelde olur; 18:30 yedek
-  saatine 40 dk pay kalır. Haftalık GPU kotası (30 saat) günde ~35 dk kullanımla rahat yeter.
+  yanındaki kutu işaretli olmalı. (Elle çalıştırma için; panelin başlattığı çalıştırmada değerler koda gömülür.)
+- **Başlatma panelden** (Kaggle'ın zamanlayıcısında saat seçilemiyor): bülten spiker beklemeye geçtiği anda (hazırlık
+  17:15, ses hazır ~17:18) panel `kaggle kernels push` ile not defterinin yeni sürümünü çalıştırır
+  ([lib/bulletin/avatar/kaggle-trigger.ts](../lib/bulletin/avatar/kaggle-trigger.ts)). Not defteri hata bildirir ve
+  yedek saatine vakit varsa bir kez daha başlatılır. Başlatılamazsa Telegram'a uyarı gider.
+- Sunucu kurulumu (bir kez): `pip install kaggle`; `/root/.kaggle/access_token` içine Kaggle API anahtarı (Kaggle →
+  Settings → API → Create New Token, `KGAT_...`); `kaggle kernels pull yunusemreglyapra/notebook87c29d4459 -p
+  /root/kaggle-spiker -m` (kernel-metadata.json: `enable_gpu`, `enable_internet`, `machine_shape: NvidiaTeslaT4`).
+- Zamanlama: kurulum ~4 dk; 30 sn kamera sesi için T4'te üretim ~25 dk. 28 Eylül: başlatma 17:18, video 17:48; 18:30
+  yedek saatine ~40 dk pay. Haftalık GPU kotası (30 saat) günde ~35 dk kullanımla rahat yeter.
 
 Ölçülen (27 Eyl 2026, T4, 30 sn ses, 512): `--batch_size 2` ve `4` aynı hızda (~2,7 sn/iterasyon); `8` ekran kartı
 belleğini aşar (CUDA OOM). `--enhancer gfpgan` tüm kareleri RAM'de tutup Kaggle oturumunu düşürür (exit 137) ve 13 dk

@@ -12,6 +12,7 @@ import {
   type AnchorVideos,
 } from "@/lib/bulletin/avatar";
 import { pollDidJobs, submitDidJobs } from "@/lib/bulletin/avatar/did";
+import { triggerKaggleRun } from "@/lib/bulletin/avatar/kaggle-trigger";
 import { composeBulletinVideo } from "@/lib/bulletin/compose";
 import { geminiConfigOf } from "@/lib/bulletin/gemini-tts";
 import { bulletinCaption, bulletinScriptOf, publishBulletin } from "@/lib/bulletin/publish";
@@ -345,6 +346,14 @@ async function produce(bulletinId: string, workspace: Workspace): Promise<Bullet
           plan.reason ? ` Not: ${plan.reason}.` : ""
         }`,
       );
+      if (plan.engine === "kaggle") {
+        // Kaggle'ın zamanlayıcısında saat yok; not defteri iş kuyruğa girdiği anda panelden başlatılır.
+        const started = await triggerKaggleRun(workspace);
+        await appendLog(bulletin.id, "kaggle", started.ok ? "info" : "warn", started.ok ? `Kaggle not defteri başlatıldı. ${started.message}` : started.message);
+        if (!started.ok) {
+          await sendBulletinText(workspace, `Kaggle not defteri başlatılamadı; spiker videosu gelmezse bülten haber görüntüsüyle çıkar.\n${started.message}`).catch(() => undefined);
+        }
+      }
       if (plan.engine === "did") {
         for (const message of await submitDidJobs(bulletin.id, workspace)) {
           await appendLog(bulletin.id, "spiker", /hata/i.test(message) ? "warn" : "info", message);

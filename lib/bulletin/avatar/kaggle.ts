@@ -145,6 +145,15 @@ export async function reportJobError(workspace: Workspace, id: string, message: 
     const clock = `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
     await updateAnchorVideo(id, role, { status: "pending", error: text, claimedAt: undefined });
     await log(id, "warn", `${role === "female" ? "Kadın" : "Erkek"} spiker beklemede kalıyor; Kaggle ${clock}'a kadar yeniden deneyebilir.`);
+    // Not defteri hatadan sonra kapanır; bir kez daha panelden başlatılır (GPU kotası için en fazla bir tekrar).
+    const { parseLog } = await import("@/lib/bulletin/pipeline");
+    const current = await prisma.bulletin.findUnique({ where: { id }, select: { log: true } });
+    const restarted = parseLog(current?.log || "[]").some((entry) => /yeniden başlatıldı/.test(entry.message));
+    if (!restarted) {
+      const { triggerKaggleRun } = await import("@/lib/bulletin/avatar/kaggle-trigger");
+      const started = await triggerKaggleRun(workspace);
+      await log(id, started.ok ? "info" : "warn", started.ok ? "Kaggle not defteri yeniden başlatıldı." : started.message);
+    }
     return { ok: true as const, retry: true };
   }
   await updateAnchorVideo(id, role, { status: "failed", error: text });
