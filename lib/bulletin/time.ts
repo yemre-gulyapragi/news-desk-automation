@@ -53,6 +53,14 @@ export function previousDate(date: string): string {
   return utc.toISOString().slice(0, 10);
 }
 
+/** YYYY-MM-DD'nin bir gün sonrası. */
+export function nextDate(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  utc.setUTCDate(utc.getUTCDate() + 1);
+  return utc.toISOString().slice(0, 10);
+}
+
 /** İstanbul saat dilimine göre bir günün UTC başlangıç ve bitişi. */
 export function istanbulDayRange(date: string): { start: Date; end: Date } {
   const [y, m, d] = date.split("-").map(Number);

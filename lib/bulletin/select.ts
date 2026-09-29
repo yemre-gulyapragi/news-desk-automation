@@ -222,9 +222,20 @@ const SELECTION_STAGES: { groups: number[]; maxPerEvent: number }[] = [
   { groups: [0, 1, 2, 3], maxPerEvent: Number.POSITIVE_INFINITY },
 ];
 
+/** Bu tarihin bültenine elle eklenen haberler (reddedilenler hariç), eklenme sırasıyla. */
+export async function pinnedDrafts(workspaceId: string, date: string): Promise<BulletinDraft[]> {
+  return prisma.draft.findMany({
+    where: { workspaceId, bulletinPin: date, status: { notIn: ["rejected"] }, rejectReason: "" },
+    include: { rawItem: true, assets: { orderBy: { createdAt: "desc" } } },
+    orderBy: { updatedAt: "asc" },
+    take: 8,
+  });
+}
+
 export async function selectBulletinDrafts(workspaceId: string, date: string, count: number): Promise<SelectResult> {
   const { groups, all } = await bulletinCandidates(workspaceId, date);
-  const picked: BulletinDraft[] = [];
+  // Elle eklenenler önce ve sorgusuz girer; kalan yerler mevcut seçimle dolar.
+  const picked: BulletinDraft[] = (await pinnedDrafts(workspaceId, date)).slice(0, count);
   let fromPreviousDay = 0;
   for (const stage of SELECTION_STAGES) {
     for (const index of stage.groups) {

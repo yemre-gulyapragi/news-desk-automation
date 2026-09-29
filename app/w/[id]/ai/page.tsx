@@ -105,6 +105,7 @@ export default function AiPage() {
   const [anchorEngine, setAnchorEngine] = useState("kaggle");
   const [didApiKey, setDidApiKey] = useState("");
   const [hasDidApiKey, setHasDidApiKey] = useState(false);
+  const [telegramChannelId, setTelegramChannelId] = useState("");
   const [apifyToken, setApifyToken] = useState("");
   const [hasApifyToken, setHasApifyToken] = useState(false);
   const [ttsProvider, setTtsProvider] = useState("gemini");
@@ -153,6 +154,7 @@ export default function AiPage() {
     setAnchorEngine(identity.anchorEngine === "did" ? "did" : "kaggle");
     setDidApiKey(identity.didApiKey || "");
     setHasDidApiKey(Boolean(identity.hasDidApiKey));
+    setTelegramChannelId(identity.telegramChannelId || "");
     setApifyToken(identity.apifyToken || "");
     setHasApifyToken(Boolean(identity.hasApifyToken));
     setTtsProvider(identity.ttsProvider === "edge" ? "edge" : "gemini");
@@ -198,6 +200,7 @@ export default function AiPage() {
         geminiVoiceFemale,
         geminiVoiceMale,
         apifyToken,
+        telegramChannelId,
       }),
     });
     const saved = await response.json();
@@ -437,6 +440,19 @@ export default function AiPage() {
         <p className="text-xs text-muted">
           Telegram’a link at: haber yapılır. Başına “övgü”, “eleştiri” veya “yorum” yazarsan o tonda yorumlu haber olur; hepsi onaya düşer.
         </p>
+        <label className="grid gap-1 text-sm">
+          Herkese açık Telegram kanalı (isteğe bağlı): yayınlanan her haber buraya da gider
+          <input
+            className="field"
+            value={telegramChannelId}
+            onChange={(e) => setTelegramChannelId(e.target.value)}
+            placeholder="@ornekhaber veya t.me/ornekhaber"
+            autoComplete="off"
+          />
+          <span className="text-xs text-muted">
+            Telegram’da kanal aç, botu kanala yönetici olarak ekle (Mesaj gönderme izni), kanal adını buraya yaz.
+          </span>
+        </label>
         <label className="grid gap-1 text-sm">
           Apify API anahtarı (Instagram / Facebook hesap takibi; apify.com → Settings → API &amp; Integrations)
           <div className="flex gap-2">

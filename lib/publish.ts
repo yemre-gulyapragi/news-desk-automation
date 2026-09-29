@@ -1,11 +1,24 @@
 import { prisma } from "@/lib/db";
-import { withinPublishHours } from "@/lib/hours";
+import { istanbulNowMinutes, withinPublishHours } from "@/lib/hours";
 import { ensureDraftCover } from "@/lib/images";
 import { publishDraftToSite } from "@/lib/site-publish";
 import { publishDraftToSocial } from "@/lib/social-publish";
 
 const STALE_PUBLISHING_MS = 180_000;
 export const SOCIAL_GAP_MS = 30 * 60 * 1000;
+/** Sıra beklemeden paylaşılan haber türleri. */
+const URGENT_EVENT_TYPES = ["son_dakika", "kaza", "asayis"];
+/** Instagram / Facebook'ta en çok etkileşim alan saatler (İstanbul): 12:00-14:00 ve 19:00-22:30. */
+const PEAK_WINDOWS: [number, number][] = [
+  [12 * 60, 14 * 60],
+  [19 * 60, 22 * 60 + 30],
+];
+
+/** Sosyal sıradaki iki paylaşım arası dakika: yoğun saatte 20, diğer saatlerde 40. */
+export function socialGapMinutes(now = new Date()) {
+  const minute = istanbulNowMinutes(now);
+  return PEAK_WINDOWS.some(([start, end]) => minute >= start && minute < end) ? 20 : 40;
+}
 
 type PublishOpts = { social?: "now" | "queue" | "story" };
 
@@ -25,6 +38,13 @@ type PublishResult = {
 };
 
 type SocialSkip = { skipped: "hours" | "wait" | "empty" | "accounts"; waitMin?: number };
+
+/** Site yayını olunca herkese açık Telegram kanalına da gönder (arka planda, bir kez). */
+function announceOnChannel(draftId: string) {
+  void import("@/lib/telegram")
+    .then(({ postDraftToChannel }) => postDraftToChannel(draftId))
+    .catch((error) => console.error("Telegram kanal:", error));
+}
 
 function channelList(channels?: string | null) {
   return (channels || "site,instagram,facebook,x").split(",").filter(Boolean);
@@ -137,25 +157,30 @@ export async function releaseNextSocial(workspaceId: string): Promise<PublishRes
   if (!connectedSocial) {
     return { skipped: "accounts" as const };
   }
-  const waitMin = 30 - (await minutesSinceLastSocial(workspaceId));
-  if (waitMin > 0) {
-    return { skipped: "wait" as const, waitMin: Math.ceil(waitMin) };
-  }
-
-  const next = await prisma.draft.findFirst({
-    where: {
-      workspaceId,
-      status: "ready",
-      socialQueuedAt: { not: null },
-      OR: [
-        { facebookPostId: "", channels: { contains: "facebook" } },
-        { instagramPostId: "", channels: { contains: "instagram" } },
-        { instagramStoryId: "", channels: { contains: "instagram" } },
-        { xPostId: "", channels: { contains: "x" } },
-      ],
-    },
+  const queued = {
+    workspaceId,
+    status: "ready",
+    socialQueuedAt: { not: null },
+    OR: [
+      { facebookPostId: "", channels: { contains: "facebook" } },
+      { instagramPostId: "", channels: { contains: "instagram" } },
+      { instagramStoryId: "", channels: { contains: "instagram" } },
+      { xPostId: "", channels: { contains: "x" } },
+    ],
+  };
+  // Acil haber (son dakika, kaza, asayiş) sıra beklemez; diğerleri yoğun saatte daha sık, sakin saatte seyrek çıkar.
+  const urgent = await prisma.draft.findFirst({
+    where: { ...queued, eventType: { in: URGENT_EVENT_TYPES } },
     orderBy: { socialQueuedAt: "asc" },
   });
+  if (!urgent) {
+    const waitMin = socialGapMinutes() - (await minutesSinceLastSocial(workspaceId));
+    if (waitMin > 0) {
+      return { skipped: "wait" as const, waitMin: Math.ceil(waitMin) };
+    }
+  }
+
+  const next = urgent || (await prisma.draft.findFirst({ where: queued, orderBy: { socialQueuedAt: "asc" } }));
   if (!next || !isSocialQueued(next)) {
     return { skipped: "empty" as const };
   }
@@ -250,6 +275,7 @@ export async function publishDraftById(id: string, opts: PublishOpts = {}): Prom
       : "ready";
 
     if (socialMode === "queue" && wantsSocial(draft.channels) && !siteFailed) {
+      if (siteSlug) announceOnChannel(id);
       await prisma.draft.update({
         where: { id },
         data: {
@@ -271,6 +297,7 @@ export async function publishDraftById(id: string, opts: PublishOpts = {}): Prom
       });
     }
 
+    if (siteSlug) announceOnChannel(id);
     const social = await publishDraftToSocial(draft, channels);
     const stillQueued = wantsSocial(draft.channels) && socialPublishIncomplete({
       ...draft,

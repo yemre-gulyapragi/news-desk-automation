@@ -1,7 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { publishDraftById } from "@/lib/publish";
 import { createSiteDraft, parseSiteHaber, workspaceBySiteToken } from "@/lib/site-haber";
-import { sendSiteShareReport } from "@/lib/telegram";
+import { postDraftToChannel, sendSiteShareReport } from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -26,6 +26,7 @@ export async function POST(request: Request) {
         console.error("site-haber paylaşım:", error);
       }
       await sendSiteShareReport(draft.id, input.url).catch((error) => console.error("site-haber telegram:", error));
+      await postDraftToChannel(draft.id).catch((error) => console.error("site-haber kanal:", error));
     });
   }
   return NextResponse.json({ ok: true, draftId: draft.id, tekrar: !created });

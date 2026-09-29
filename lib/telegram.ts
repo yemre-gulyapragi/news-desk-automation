@@ -111,7 +111,10 @@ function approvalKeyboard(draftId: string, channelsRaw = "site,instagram,faceboo
         { text: retry ? "🔁 Seçilenleri yayınla" : "✅ Onayla ve yayınla", callback_data: `ok:${draftId}` },
         { text: "❌ Reddet", callback_data: `no:${draftId}` },
       ],
-      [{ text: "Hikaye", callback_data: `hy:${draftId}` }],
+      [
+        { text: "Hikaye", callback_data: `hy:${draftId}` },
+        { text: "🎙 Bültene ekle", callback_data: `bp:${draftId}` },
+      ],
     ],
   };
 }
@@ -259,6 +262,64 @@ export async function notifyDraftForApproval(draftId: string) {
   await sendDraftMessage(token, chatId, draft);
 }
 
+/** Kanal kimliği: @kanaladi, t.me/kanaladi veya -100... sayısal kimlik. */
+export function normalizeChannelId(raw: string) {
+  const value = raw.trim().replace(/^https?:\/\/t\.me\//i, "").replace(/\/$/, "");
+  if (!value) return "";
+  if (/^-?\d+$/.test(value)) return value;
+  return value.startsWith("@") ? value : `@${value}`;
+}
+
+/**
+ * Yayınlanan haberi herkese açık Telegram kanalına gönderir (bir kez): çerçeveli görsel, vurucu başlık, kısa özet, link.
+ * Bot kanala yönetici olarak eklenmiş olmalı.
+ */
+export async function postDraftToChannel(draftId: string) {
+  const draft = await prisma.draft.findUnique({
+    where: { id: draftId },
+    include: { workspace: true, assets: { orderBy: { createdAt: "desc" } } },
+  });
+  if (!draft || draft.telegramChannelPostedAt || !draft.siteSlug) return;
+  const token = draft.workspace.telegramBotToken.trim();
+  const channel = normalizeChannelId(draft.workspace.telegramChannelId);
+  if (!token || !channel) return;
+  // Aynı haber iki kez gitmesin: önce işaretle, başarısızsa geri al.
+  const claimed = await prisma.draft.updateMany({
+    where: { id: draftId, telegramChannelPostedAt: null },
+    data: { telegramChannelPostedAt: new Date() },
+  });
+  if (!claimed.count) return;
+  const site = (draft.workspace.siteUrl || "").replace(/\/$/, "");
+  const link = site ? `${site}/haber/${draft.siteSlug}` : "";
+  const head = draft.hook.trim() || draft.title.trim();
+  const caption = [head, draft.summary.trim().slice(0, 600), link ? `👉 ${link}` : ""].filter(Boolean).join("\n\n").slice(0, 1024);
+  const framed = await ensureFramedDraftMedia(draft, { stillVideo: false }).catch(() => null);
+  const jpeg = framed?.feedJpeg || framed?.sourceJpeg;
+  let sent: TelegramResult;
+  if (jpeg) {
+    const form = new FormData();
+    form.append("chat_id", channel);
+    form.append("caption", caption);
+    form.append("photo", new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "haber.jpg");
+    sent = await telegramCall(token, "sendPhoto", form, false);
+  } else {
+    sent = await telegramCall(token, "sendMessage", JSON.stringify({ chat_id: channel, text: caption }));
+  }
+  if (!sent.ok) {
+    await prisma.draft.update({ where: { id: draftId }, data: { telegramChannelPostedAt: null } });
+    console.error("Telegram kanal:", sent.description);
+  }
+}
+
+/** Kanal ayarı kaydedilirken: bot kanala yazabiliyor mu? */
+export async function checkChannelAccess(token: string, raw: string) {
+  const channel = normalizeChannelId(raw);
+  if (!channel) return { ok: true as const, channel: "" };
+  const chat = await telegramCall(token, "getChat", JSON.stringify({ chat_id: channel }));
+  if (!chat.ok) return { ok: false as const, channel, error: `Kanal bulunamadı (${chat.description || "?"}). Botu kanala yönetici olarak ekle.` };
+  return { ok: true as const, channel };
+}
+
 /**
  * Site panelinden elle girilen haber paylaşıldıktan sonra: Instagram / Facebook sonucu ve X için elle
  * paylaşılacak paket (çerçeveli görsel, başlık, link, tam metin).
@@ -327,14 +388,14 @@ function publishSummary(published: {
   const incomplete = published.status !== "ready" || (!queued && socialPublishIncomplete(published));
   const parts = [
     published.siteSlug ? `Site: /haber/${published.siteSlug}` : published.siteError ? `Site: ${published.siteError}` : "",
-    published.facebookPostId ? "Facebook: gitti" : queued ? "Facebook: sırada (30 dk’da bir)" : "Facebook: gitmedi",
-    published.instagramPostId ? "Instagram: gitti" : queued ? "Instagram: sırada (30 dk’da bir)" : "Instagram: gitmedi",
+    published.facebookPostId ? "Facebook: gitti" : queued ? "Facebook: sırada (yoğun saatte 20, diğerinde 40 dk arayla)" : "Facebook: gitmedi",
+    published.instagramPostId ? "Instagram: gitti" : queued ? "Instagram: sırada (yoğun saatte 20, diğerinde 40 dk arayla)" : "Instagram: gitmedi",
     published.instagramStoryId
       ? "Hikaye: gitti"
       : queued
         ? "Hikaye: sırada"
         : "Hikaye: gitmedi",
-    published.xPostId ? "X: gitti" : queued ? "X: sırada (30 dk’da bir)" : "X: gitmedi",
+    published.xPostId ? "X: gitti" : queued ? "X: sırada (yoğun saatte 20, diğerinde 40 dk arayla)" : "X: gitmedi",
     published.socialError || "",
   ].filter(Boolean);
   const text = incomplete
@@ -456,6 +517,26 @@ export async function handleTelegramUpdate(
   }
 
   const [action, draftId, channelCode] = query.data.split(":");
+  if (draftId && action === "bp") {
+    // Haberi sıradaki akşam bültenine ekle / çıkar (onay durumundan bağımsız).
+    try {
+      const { toggleBulletinPin } = await import("@/lib/bulletin/pin");
+      const { turkishLongDate } = await import("@/lib/bulletin/time");
+      const result = await toggleBulletinPin(draftId, workspace);
+      await telegramCall(token, "answerCallbackQuery", JSON.stringify({
+        callback_query_id: query.id,
+        text: result.pinned ? `${turkishLongDate(result.date)} bültenine eklendi` : "Bültenden çıkarıldı",
+        show_alert: false,
+      }));
+    } catch (error) {
+      await telegramCall(token, "answerCallbackQuery", JSON.stringify({
+        callback_query_id: query.id,
+        text: error instanceof Error ? error.message : "Eklenemedi",
+        show_alert: true,
+      }));
+    }
+    return;
+  }
   if (draftId && (action === "bo" || action === "bn" || action === "br")) {
     const { handleBulletinTelegramAction } = await import("@/lib/bulletin/pipeline");
     await handleBulletinTelegramAction(workspace, action, draftId, query);

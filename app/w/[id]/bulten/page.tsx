@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
+import { BulletinPinCard } from "@/components/BulletinPinCard";
 import { PageHeader } from "@/components/PageHeader";
 import type { BulletinViewData } from "@/lib/bulletin/view";
 
@@ -568,6 +569,8 @@ export default function BulletinPage() {
           </div>
         </>
       ) : null}
+
+      <BulletinPinCard workspaceId={id} />
 
       <section className="card mt-8 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">

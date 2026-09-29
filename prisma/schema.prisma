@@ -20,6 +20,8 @@ model Workspace {
   siteToken        String   @default("")
   telegramBotToken String   @default("")
   telegramChatId   String   @default("")
+  /** Herkese açık Telegram kanalı (@kanal veya -100...): yayınlanan haberler buraya da gider. */
+  telegramChannelId String  @default("")
   qualityThreshold  String    @default("dengeli")
   publishHours      String    @default("08:00-22:00")
   lastIngestAt      DateTime?
@@ -162,6 +164,10 @@ model Draft {
   topicHint        String    @default("")
   eventType        String    @default("diger")
   hook             String    @default("")
+  /** Bu tarihin (YYYY-MM-DD) bültenine elle eklendi; seçimde önce gelir. */
+  bulletinPin      String    @default("")
+  /** Herkese açık Telegram kanalına gönderildiği an. */
+  telegramChannelPostedAt DateTime?
   status           String    @default("pending")
   channels         String    @default("instagram,x,facebook")
   rejectReason     String    @default("")

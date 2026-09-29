@@ -87,10 +87,10 @@ export default function ReadyPage() {
                 ) : (
                   <p className="mt-3 text-xs text-muted">{draft.sourceName} · {draft.sourceDate}</p>
                 )}
-                {draft.instagramPostId ? <p className="mt-1 text-xs text-accent">Instagram: {draft.instagramPostId}</p> : queued ? <p className="mt-1 text-xs text-hold">Instagram: sırada (30 dk’da bir)</p> : null}
+                {draft.instagramPostId ? <p className="mt-1 text-xs text-accent">Instagram: {draft.instagramPostId}</p> : queued ? <p className="mt-1 text-xs text-hold">Instagram: sırada (yoğun saatte 20, diğerinde 40 dk arayla)</p> : null}
                 {draft.instagramStoryId ? <p className="mt-1 text-xs text-accent">Hikaye: {draft.instagramStoryId}</p> : queued ? <p className="mt-1 text-xs text-hold">Hikaye: sırada</p> : null}
-                {draft.facebookPostId ? <p className="mt-1 text-xs text-accent">Facebook: {draft.facebookPostId}</p> : queued ? <p className="mt-1 text-xs text-hold">Facebook: sırada (30 dk’da bir)</p> : null}
-                {draft.xPostId ? <p className="mt-1 text-xs text-accent">X: {draft.xPostId}</p> : queued ? <p className="mt-1 text-xs text-hold">X: sırada (30 dk’da bir)</p> : null}
+                {draft.facebookPostId ? <p className="mt-1 text-xs text-accent">Facebook: {draft.facebookPostId}</p> : queued ? <p className="mt-1 text-xs text-hold">Facebook: sırada (yoğun saatte 20, diğerinde 40 dk arayla)</p> : null}
+                {draft.xPostId ? <p className="mt-1 text-xs text-accent">X: {draft.xPostId}</p> : queued ? <p className="mt-1 text-xs text-hold">X: sırada (yoğun saatte 20, diğerinde 40 dk arayla)</p> : null}
                 {draft.socialError ? <p className="mt-1 text-xs text-danger">{draft.socialError}</p> : null}
                 {failed ? (
                   <button

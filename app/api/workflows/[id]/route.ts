@@ -4,7 +4,7 @@ import { isGeminiVoice } from "@/lib/bulletin/gemini-tts";
 import { prisma } from "@/lib/db";
 import { withIdentityDefaults } from "@/lib/prompt";
 import { probeSiteEndpoint } from "@/lib/site-publish";
-import { setupTelegramWebhook, sendTelegramText, telegramGetMe } from "@/lib/telegram";
+import { checkChannelAccess, normalizeChannelId, setupTelegramWebhook, sendTelegramText, telegramGetMe } from "@/lib/telegram";
 import { getWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
@@ -90,6 +90,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     hasSiteToken: Boolean(workspace.siteToken),
     telegramBotToken: workspace.telegramBotToken ? "••••••••" : "",
     telegramChatId: workspace.telegramChatId,
+    telegramChannelId: workspace.telegramChannelId,
     telegramUsername,
     hasTelegram: Boolean(workspace.telegramBotToken && workspace.telegramChatId),
     topics: workspace.topics,
@@ -127,6 +128,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
           ? String(body.telegramBotToken)
           : workspace.telegramBotToken,
       telegramChatId: String(body.telegramChatId ?? workspace.telegramChatId),
+      telegramChannelId: normalizeChannelId(String(body.telegramChannelId ?? workspace.telegramChannelId)),
       topics: String(body.topics ?? workspace.topics),
       qualityThreshold: String(body.qualityThreshold ?? workspace.qualityThreshold),
       publishHours: String(body.publishHours ?? workspace.publishHours),
@@ -184,6 +186,10 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     if (!hook.ok) telegramError = hook.error;
     else {
       telegramUsername = hook.username;
+      if (updated.telegramChannelId && updated.telegramChannelId !== workspace.telegramChannelId) {
+        const channel = await checkChannelAccess(updated.telegramBotToken, updated.telegramChannelId);
+        if (!channel.ok) telegramError = channel.error;
+      }
       if (updated.telegramChatId) {
         await sendTelegramText(
           updated.telegramBotToken,
@@ -206,6 +212,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     hasSiteToken: Boolean(updated.siteToken),
     telegramBotToken: updated.telegramBotToken ? "••••••••" : "",
     telegramChatId: updated.telegramChatId,
+    telegramChannelId: updated.telegramChannelId,
     telegramUsername,
     hasTelegram: Boolean(updated.telegramBotToken && updated.telegramChatId),
     topics: updated.topics,
