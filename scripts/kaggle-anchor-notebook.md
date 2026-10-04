@@ -6,7 +6,7 @@ adı ve yapay zeka ibaresi yoktur; yapay zeka notu yalnızca paylaşım metninde
 
 Panel her gün hazırlık saatinde (yayın − `bulletinPrepareMinutes`; 19:00 yayın ve 105 dk ile **17:15**) sesi üretir ve
 günün spikeri için **yalnızca kamerada okuduğu parçaları** içeren kısa bir ses çıkarır (~30 sn). Bülten `avatar_pending`
-durumunda iş kuyruğuna girer. Zamanlanmış Kaggle not defteri işi çeker, referans fotoğraf + kamera sesiyle SadTalker'da
+durumunda iş kuyruğuna girer ve panel Kaggle not defterini başlatır. Not defteri işi çeker, referans fotoğraf + kamera sesiyle SadTalker'da
 konuşan video üretir ve panele yükler. Bir işte normalde tek görev (günün rolü) bulunur; kod listeyi döngüyle işler.
 
 Yedeğe geçiş saatine (yayın − `bulletinFallbackMinutes`, varsayılan 18:30) kadar video gelmezse kamera parçalarında haber
@@ -58,6 +58,10 @@ kamera sesini D-ID Talks API'ye kendisi gönderir.
 belleğini aşar (CUDA OOM). `--enhancer gfpgan` tüm kareleri RAM'de tutup Kaggle oturumunu düşürür (exit 137) ve 13 dk
 ekler; kullanılmaz.
 
+29 Eyl - 3 Ekim: kamera sesi 30-37 sn olan günler başarılı, 44,7 / 54,1 / 83,6 sn olan günler kare çiziminin sonunda
+çöktü. SadTalker çizdiği kareleri ekran kartında biriktirir (512'de kare başına ~3 MB); kod bu yüzden kareleri RAM'e
+alır. Sesin uzaması Gemini'nin bazı cümleleri tekrar okumasındandı; panel artık bu parçaları yeniden üretiyor.
+
 ## 4. Not defteri (tek hücre, Python)
 
 ```python
@@ -90,6 +94,8 @@ for path in glob.glob("src/**/*.py", recursive=True) + glob.glob("*.py"):
     new = new.replace("np.VisibleDeprecationWarning", "DeprecationWarning")
     new = new.replace("librosa.filters.mel(hp.sample_rate, hp.n_fft,", "librosa.filters.mel(sr=hp.sample_rate, n_fft=hp.n_fft,")
     new = new.replace("np.array([w0, h0, s, t[0], t[1]])", "np.array([w0, h0, s, float(np.ravel(t)[0]), float(np.ravel(t)[1])])")
+    # Kareler GPU'da birikirse ~40 sn üstü seste ekran kartı belleği taşar; RAM'de tutulur
+    new = new.replace("predictions.append(out['prediction'])", "predictions.append(out['prediction'].cpu())")
     if new != text:
         open(path, "w").write(new)
 print("KURULUM TAMAM")
@@ -138,6 +144,16 @@ def report_error(role, msg):
     except Exception:
         pass
 
+# tam kare (omuzlar ve stüdyo korunur), sakin baş; enhancer yok (RAM), batch 4 (GPU belleği).
+# Hata olursa panele SadTalker'ın son satırları gider ("exit status 1" yerine asıl sebep).
+def render(work, size):
+    cmd = f"python inference.py --driven_audio {work}/ses.wav --source_image {work}/ref.jpg --result_dir {work}/out --still --preprocess full --size {size} --batch_size 4"
+    p = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
+    print((p.stdout or "")[-1500:])
+    if p.returncode != 0:
+        tail = " | ".join(line.strip() for line in (p.stderr or p.stdout or "").strip().splitlines()[-6:])
+        raise RuntimeError(f"SadTalker {size}: {tail[-230:]}")
+
 # --- 3. Her spiker için: indir → SadTalker → 1080x1920 → yükle ---
 VF = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=25,format=yuv420p"
 for task in (job["tasks"] if job else []):
@@ -148,8 +164,15 @@ for task in (job["tasks"] if job else []):
         open(f"{work}/ses.m4a", "wb").write(call("GET", task["audioUrl"], timeout=120).content)
         open(f"{work}/ref.jpg", "wb").write(call("GET", task["referenceImageUrl"], timeout=120).content)
         sh(f"ffmpeg -y -loglevel error -i {work}/ses.m4a -ac 1 -ar 16000 {work}/ses.wav")
-        # tam kare (omuzlar ve stüdyo korunur), sakin baş; enhancer yok (RAM), batch 4 (GPU belleği)
-        sh(f"python inference.py --driven_audio {work}/ses.wav --source_image {work}/ref.jpg --result_dir {work}/out --still --preprocess full --size 512 --batch_size 4")
+        try:
+            render(work, 512)
+        except Exception as first:           # 512 olmazsa 256 (~4 kat hızlı, yüz biraz yumuşak)
+            print(role, first, "→ 256 deneniyor")
+            sh(f"rm -rf {work}/out")
+            try:
+                render(work, 256)
+            except Exception as second:
+                raise RuntimeError(f"{first} || {second}")
         result = sorted(glob.glob(f"{work}/out/**/*.mp4", recursive=True), key=os.path.getmtime)[-1]
         sh(f'ffmpeg -y -loglevel error -i "{result}" -i {work}/ses.wav -vf "{VF}" -c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 128k -shortest -movflags +faststart {work}/spiker.mp4')
         video = open(f"{work}/spiker.mp4", "rb").read()

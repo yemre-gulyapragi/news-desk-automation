@@ -393,6 +393,7 @@ export async function synthesizeBulletin(input: {
         voice: activeRoles.map((role) => gemini.voices[role]).join(" + "),
         fn: async (text, role, name) => {
           const out = await synthesizeGemini(gemini, role, text, tmp, name);
+          if (out.warning) warnings.push(out.warning);
           return { file: out.file, words: [] as RawWord[] };
         },
       });
